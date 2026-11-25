@@ -68,6 +68,13 @@ namespace EvangelionERPV2.Shared.Context
         public DbSet<CashMovement> CashMovement { get; set; }
         public DbSet<PdvSale> PdvSale { get; set; }
         public DbSet<StorefrontCheckout> StorefrontCheckout { get; set; }
+        public DbSet<StorefrontPaymentTransfer> StorefrontPaymentTransfers { get; set; }
+        public DbSet<StorefrontPaymentRefund> StorefrontPaymentRefunds { get; set; }
+        public DbSet<StorefrontStripeWebhookEvent> StorefrontStripeWebhookEvents { get; set; }
+        public DbSet<SaasStripeWebhookEvent> SaasStripeWebhookEvents { get; set; }
+        public DbSet<StorefrontPaymentProfile> StorefrontPaymentProfile { get; set; }
+        public DbSet<StorefrontPaymentSetup> StorefrontPaymentSetup { get; set; }
+        public DbSet<StorefrontSavedPaymentMethodRecord> StorefrontSavedPaymentMethods { get; set; }
         public DbSet<ProductVariantGroup> ProductVariantGroup { get; set; }
         public DbSet<ProductImage> ProductImage { get; set; }
         public DbSet<UserPermissionGrant> UserPermissionGrant { get; set; }
@@ -136,6 +143,11 @@ namespace EvangelionERPV2.Shared.Context
                 .Property(processed => processed.MessageId)
                 .HasMaxLength(128)
                 .IsRequired();
+
+            modelBuilder.Entity<StorefrontSavedPaymentMethodRecord>()
+                .HasIndex(method => method.ShopperId)
+                .IsUnique()
+                .HasFilter("[IsDefault] = 1");
 
             modelBuilder.Entity<ProcessedMessage>()
                 .Property(processed => processed.Handler)

@@ -109,7 +109,10 @@ namespace EvangelionERPV2.StorefrontModule.Application.DTOs
         IReadOnlyList<StorefrontOutcomeDTO> Outcomes,
         bool Simulated,
         string CustomerName,
-        StorefrontInstallmentDTO? Installment = null);
+        StorefrontInstallmentDTO? Installment = null,
+        string? PaymentUrl = null,
+        string? PaymentClientSecret = null,
+        string? PaymentPublishableKey = null);
 
     /// <summary>Created, or refused because the price moved — then <c>ChangedQuote</c> says to what.</summary>
     public sealed record StorefrontCheckoutResultDTO(StorefrontCheckoutDTO? Checkout, StorefrontQuoteDTO? ChangedQuote);

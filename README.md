@@ -189,6 +189,33 @@ Invoke-WebRequest http://localhost:8082/health
 8. Use this API base URL from frontend/mobile:
    - `http://localhost:8082/api/v1` (through nginx)
 
+### Limen saved-card test setup
+
+The ERP exposes a test-only SetupIntent flow for the Limen account wallet. It is disabled by
+default and accepts only a Stripe `pk_test_` publishable key plus a secret reference that resolves
+to `sk_test_`. Set the `EVA_STOREFRONT_SAVED_CARDS_STRIPE_TEST_*` values in your private
+`.env.local`; use AWS Secrets Manager for the secret, or `plain:sk_test_…` only in an isolated local
+Development environment. Do not put key values in `.env.local.example` or source control. The
+Storefront.Web and Storefront.Api services also need their matching test-mode settings. Hosted
+Checkout is a separate sandbox flag, disabled by default; it also requires a Stripe test webhook
+secret, an HTTPS storefront return URL (local loopback HTTP is allowed only in Development), and a
+Stripe test Connect account with active Transfers capability on every store in the cart. Apply the
+`AddStripeCheckoutState` and `AddStripeCheckoutSessionIndex` migrations using the ERP's existing
+database migration workflow. Configure `EVA_STOREFRONT_CHECKOUT_STRIPE_TEST_ENABLED=true`,
+`EVA_STOREFRONT_CHECKOUT_STRIPE_TEST_SECRET_KEY_NAME`,
+`EVA_STOREFRONT_CHECKOUT_STRIPE_TEST_WEBHOOK_SECRET_NAME`, and
+`EVA_STOREFRONT_CHECKOUT_STRIPE_TEST_SITE_URL` in private `.env.local`. The secret references must
+resolve to Stripe test credentials (`sk_test_` and `whsec_`). Webhook endpoint:
+`/api/v1/StorefrontPayments/StripeWebhook`. Transfers/refunds are per store through its connected
+account; orders remain at the quoted cash amount. Never use live keys with this integration.
+For local webhook forwarding, run:
+
+```sh
+stripe listen --forward-to http://localhost:8082/api/v1/StorefrontPayments/StripeWebhook --events checkout.session.completed,checkout.session.expired,checkout.session.async_payment_failed,checkout.session.async_payment_succeeded
+```
+
+Copy the CLI's test webhook signing secret into the configured secret reference.
+
 To stop:
 
 ```powershell

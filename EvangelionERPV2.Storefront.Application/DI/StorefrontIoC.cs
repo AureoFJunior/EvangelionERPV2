@@ -12,6 +12,10 @@ namespace EvangelionERPV2.StorefrontModule.Application.DI
         {
             services.AddScoped<IStorefrontService, StorefrontService>();
             services.AddScoped<IStorefrontCheckoutService, StorefrontCheckoutService>();
+            services.AddScoped<IStorefrontPaymentMethodService, StorefrontPaymentMethodService>();
+            services.AddScoped<IStripeSavedCardProvider, StripeSavedCardProvider>();
+            services.AddScoped<IStripeCheckoutProvider, StripeCheckoutProvider>();
+            services.AddScoped<ISaasBillingService, SaasBillingService>();
             services.AddScoped<IStorefrontCategoryService, StorefrontCategoryService>();
             services.AddScoped<StorefrontPromotionService>();
 

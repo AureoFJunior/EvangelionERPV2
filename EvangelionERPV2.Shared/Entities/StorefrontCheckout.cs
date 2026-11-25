@@ -11,6 +11,7 @@ namespace EvangelionERPV2.Shared.Entities
     /// </summary>
     [Index(nameof(ShopperId))]
     [Index(nameof(Email))]
+    [Index(nameof(StripeCheckoutSessionId), IsUnique = true)]
     [Table("StorefrontCheckout")]
     public class StorefrontCheckout : BaseEntity
     {
@@ -64,5 +65,14 @@ namespace EvangelionERPV2.Shared.Entities
 
         /// <summary>No money moved: the test-mode simulator settled it.</summary>
         public bool Simulated { get; set; }
+
+        [MaxLength(255)]
+        public string? StripeCheckoutSessionId { get; set; }
+
+        [MaxLength(255)]
+        public string? StripePaymentIntentId { get; set; }
+
+        [MaxLength(40)]
+        public string? StripePaymentStatus { get; set; }
     }
 }

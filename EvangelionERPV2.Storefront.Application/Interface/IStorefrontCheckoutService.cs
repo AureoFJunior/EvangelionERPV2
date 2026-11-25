@@ -11,6 +11,10 @@ namespace EvangelionERPV2.StorefrontModule.Application.Interface
     {
         bool SimulationEnabled { get; }
 
+        bool PaymentsAvailable { get; }
+
+        Task HandleStripeWebhookAsync(string payload, string signature, CancellationToken cancellationToken);
+
         Task<StorefrontQuoteDTO> QuoteAsync(IReadOnlyList<StorefrontCartLineDTO> lines);
 
         /// <summary>Throws <see cref="InvalidOperationException"/> when no payment method is available.</summary>

@@ -55,6 +55,22 @@ services:
       AWSSettings__BucketUserName: "${EVA_AWS_USER_BUCKET:?Set EVA_AWS_USER_BUCKET}"
       AWSSettings__Region: ${AWS_REGION:-us-east-1}
       EmailSettings__EnableInteractiveGoogleOAuthFallback: ${EVA_ENABLE_INTERACTIVE_EMAIL_OAUTH:-false}
+      Storefront__SavedCards__StripeTest__Enabled: ${EVA_STOREFRONT_SAVED_CARDS_STRIPE_TEST_ENABLED:-false}
+      Storefront__SavedCards__StripeTest__PublishableKey: ${EVA_STOREFRONT_SAVED_CARDS_STRIPE_TEST_PUBLISHABLE_KEY:-}
+      Storefront__SavedCards__StripeTest__SecretKeyName: ${EVA_STOREFRONT_SAVED_CARDS_STRIPE_TEST_SECRET_KEY_NAME:-}
+      Storefront__Checkout__StripeTest__Enabled: ${EVA_STOREFRONT_CHECKOUT_STRIPE_TEST_ENABLED:-false}
+      Storefront__Checkout__StripeTest__SkipConnectTransfers: ${EVA_STOREFRONT_CHECKOUT_STRIPE_TEST_SKIP_CONNECT_TRANSFERS:-false}
+      Storefront__Checkout__StripeTest__SecretKeyName: ${EVA_STOREFRONT_CHECKOUT_STRIPE_TEST_SECRET_KEY_NAME:-}
+      Storefront__Checkout__StripeTest__WebhookSecretName: ${EVA_STOREFRONT_CHECKOUT_STRIPE_TEST_WEBHOOK_SECRET_NAME:-}
+      Storefront__Checkout__StripeTest__SiteUrl: ${EVA_STOREFRONT_CHECKOUT_STRIPE_TEST_SITE_URL:-}
+      Storefront__Checkout__StripeTest__Currency: brl
+      Stripe__SaasBilling__Enabled: ${EVA_SAAS_STRIPE_BILLING_ENABLED:-false}
+      Stripe__SaasBilling__SecretKeyName: ${EVA_SAAS_STRIPE_SECRET_KEY_NAME:-}
+      Stripe__SaasBilling__WebhookSecretName: ${EVA_SAAS_STRIPE_WEBHOOK_SECRET_NAME:-}
+      Stripe__SaasBilling__PortalConfigurationId: ${EVA_SAAS_STRIPE_PORTAL_CONFIGURATION_ID:-}
+      Stripe__SaasBilling__ReturnUrl: ${EVA_SAAS_STRIPE_RETURN_URL:-}
+      Stripe__SaasBilling__MonthlyAmountMinor: ${EVA_SAAS_STRIPE_MONTHLY_AMOUNT_MINOR:-}
+      Stripe__SaasBilling__AnnualAmountMinor: ${EVA_SAAS_STRIPE_ANNUAL_AMOUNT_MINOR:-}
       RabbitMQSettings__HostName: ${EVA_RABBITMQ_HOSTNAME:-evangelion/prd/rabbitmq-host:hostname}
       RabbitMQSettings__UserName: ${EVA_RABBITMQ_USERNAME:-evangelion/prd/rabbitmq-user:username}
       RabbitMQSettings__Password: ${EVA_RABBITMQ_PASSWORD:-evangelion/prd/rabbitmq-pass:password}

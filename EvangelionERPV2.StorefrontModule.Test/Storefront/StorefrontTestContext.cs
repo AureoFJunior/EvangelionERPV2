@@ -45,6 +45,8 @@ namespace EvangelionERPV2.StorefrontModule.Test
                      {
                          typeof(Enterprise), typeof(EnterpriseFiscalSettings), typeof(Product), typeof(Order), typeof(OrderedProduct),
                          typeof(Customer), typeof(StorefrontCheckout), typeof(NFeDocument), typeof(Notification), typeof(User), typeof(ProductVariantGroup), typeof(StorefrontEvent),
+                         typeof(StorefrontPaymentProfile), typeof(StorefrontPaymentSetup), typeof(StorefrontSavedPaymentMethodRecord),
+                         typeof(StorefrontPaymentTransfer), typeof(StorefrontPaymentRefund), typeof(StorefrontStripeWebhookEvent),
                          typeof(StorefrontCategory), typeof(StorefrontCategorySlugAlias), typeof(ProductPriceHistory), typeof(ProductImage)
                      })
                 CreateTable(schema, type);
@@ -98,7 +100,17 @@ namespace EvangelionERPV2.StorefrontModule.Test
 
         public StorefrontCategoryService CreateCategoryService() => new(CreateContext());
 
-        public StorefrontCheckoutService CreateCheckoutService(TimeProvider clock, bool simulate = true) =>
+        public StorefrontPaymentMethodService CreatePaymentMethodService(IStripeSavedCardProvider stripe, bool enabled = true) =>
+            new(CreateContext(), stripe,
+                new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["Storefront:SavedCards:StripeTest:Enabled"] = enabled.ToString(),
+                    ["Storefront:SavedCards:StripeTest:PublishableKey"] = "pk_test_for_tests"
+                }).Build());
+
+        public StorefrontCheckoutService CreateCheckoutService(TimeProvider clock, bool simulate = true,
+            IStripeCheckoutProvider? stripeCheckout = null, bool stripeEnabled = false, string siteUrl = "https://limen.example",
+            bool skipConnectTransfers = false) =>
             new(CreateContext(), Orders.Object,
                 new ConfigurationBuilder()
                     .AddInMemoryCollection(new Dictionary<string, string?>
@@ -108,10 +120,16 @@ namespace EvangelionERPV2.StorefrontModule.Test
                         ["Storefront:Installments:MonthlyRates:0"] = "2.49",
                         ["Storefront:Installments:MonthlyRates:1"] = "2.59",
                         ["Storefront:Installments:MonthlyRates:2"] = "2.69",
+                        ["Storefront:Checkout:StripeTest:Enabled"] = stripeEnabled.ToString(),
+                        ["Storefront:Checkout:StripeTest:SkipConnectTransfers"] = skipConnectTransfers.ToString(),
+                        ["ASPNETCORE_ENVIRONMENT"] = "Development",
+                        ["Storefront:Checkout:StripeTest:SiteUrl"] = siteUrl,
+                        ["Storefront:Checkout:StripeTest:Currency"] = "brl",
+                        ["Storefront:SavedCards:StripeTest:PublishableKey"] = "pk_test_for_tests",
                         ["Storefront:PlatformEnterpriseId"] = PlatformEnterpriseId.ToString()
                     })
                     .Build(),
-                clock);
+                clock, stripeCheckout);
 
         public async Task SeedAsync(params object[] entities)
         {

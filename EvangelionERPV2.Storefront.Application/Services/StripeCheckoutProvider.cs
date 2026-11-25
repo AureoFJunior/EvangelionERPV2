@@ -1,0 +1,148 @@
+using EvangelionERPV2.Shared.Entities;
+using EvangelionERPV2.Shared.Utils;
+using EvangelionERPV2.StorefrontModule.Application.DTOs;
+using Microsoft.Extensions.Configuration;
+using Stripe;
+using Stripe.Checkout;
+
+namespace EvangelionERPV2.StorefrontModule.Application.Services;
+
+public sealed class StripeCheckoutProvider(AWSKMSKeyProvider secrets, IConfiguration configuration) : IStripeCheckoutProvider
+{
+    public async Task ValidateConnectedAccountsAsync(IReadOnlyList<string> accountIds, CancellationToken cancellationToken)
+    {
+        var service = new AccountService(await CreateClientAsync(cancellationToken));
+        foreach (var accountId in accountIds.Distinct(StringComparer.Ordinal))
+        {
+            var account = await service.GetAsync(accountId, cancellationToken: cancellationToken);
+            if (account.Capabilities?.Transfers != "active")
+                throw new InvalidOperationException("A store's Stripe Connect account is not enabled to receive transfers.");
+        }
+    }
+
+    public async Task<StripeCheckoutSessionSnapshot> CreateSessionAsync(
+        StorefrontCheckout checkout, StorefrontQuoteDTO quote, string siteUrl, string? stripeCustomerId, CancellationToken cancellationToken)
+    {
+        var client = await CreateClientAsync(cancellationToken);
+        var currency = configuration["Storefront:Checkout:StripeTest:Currency"] ?? "brl";
+        var session = await new SessionService(client).CreateAsync(new SessionCreateOptions
+        {
+            Mode = "payment",
+            UiMode = "embedded",
+            ReturnUrl = $"{siteUrl.TrimEnd('/')}/checkout/{checkout.Id}?payment=complete&session_id={{CHECKOUT_SESSION_ID}}",
+            ClientReferenceId = checkout.Id.ToString("N"),
+            Customer = stripeCustomerId,
+            CustomerEmail = stripeCustomerId is null ? checkout.Email : null,
+            SavedPaymentMethodOptions = stripeCustomerId is null ? null : new SessionSavedPaymentMethodOptionsOptions
+            {
+                AllowRedisplayFilters = ["always"],
+                PaymentMethodSave = "disabled"
+            },
+            PaymentMethodTypes = [checkout.PaymentMethod == (int)StorefrontPaymentMethod.Pix ? "pix" : "card"],
+            LineItems = [new SessionLineItemOptions
+            {
+                Quantity = 1,
+                PriceData = new SessionLineItemPriceDataOptions
+                {
+                    Currency = currency,
+                    UnitAmount = ToMinor(checkout.TotalWithInterest ?? checkout.TotalValue),
+                    ProductData = new SessionLineItemPriceDataProductDataOptions
+                    {
+                        Name = $"Limen — compra {checkout.Id.ToString("N")[..8]}"
+                    }
+                }
+            }],
+            Metadata = new Dictionary<string, string> { ["checkout_id"] = checkout.Id.ToString() },
+            PaymentIntentData = new SessionPaymentIntentDataOptions
+            {
+                TransferGroup = TransferGroup(checkout.Id),
+                Metadata = new Dictionary<string, string> { ["checkout_id"] = checkout.Id.ToString() }
+            }
+        }, new RequestOptions { IdempotencyKey = $"limen-checkout-session:{checkout.Id:N}" }, cancellationToken);
+
+        return new StripeCheckoutSessionSnapshot(session.Id, session.Url, session.ClientSecret, session.PaymentIntentId, session.PaymentStatus ?? "unpaid");
+    }
+
+    public async Task<StripeCheckoutWebhookSnapshot> VerifyWebhookAsync(string payload, string signature, CancellationToken cancellationToken)
+    {
+        var secretName = configuration["Storefront:Checkout:StripeTest:WebhookSecretName"];
+        if (string.IsNullOrWhiteSpace(secretName)) throw new InvalidOperationException("Stripe webhook is not configured.");
+        var webhookSecret = await secrets.GetKMSKeyAsync(secretName, cancellationToken);
+        if (!webhookSecret.StartsWith("whsec_", StringComparison.Ordinal))
+            throw new InvalidOperationException("Stripe webhook secret is not configured for a test endpoint.");
+        Event stripeEvent;
+        try { stripeEvent = EventUtility.ConstructEvent(payload, signature, webhookSecret, throwOnApiVersionMismatch: false); }
+        catch (StripeException exception) { throw new StripeWebhookSignatureException("Stripe webhook signature is invalid.", exception); }
+        if (stripeEvent.Data.Object is not Session session || string.IsNullOrWhiteSpace(session.Id))
+            throw new InvalidOperationException("Stripe webhook did not contain a Checkout Session.");
+        string? checkoutId = null;
+        if (session.Metadata is not null) session.Metadata.TryGetValue("checkout_id", out checkoutId);
+        return new StripeCheckoutWebhookSnapshot(stripeEvent.Id, stripeEvent.Type, session.Id, session.PaymentIntentId,
+            session.PaymentStatus ?? "unpaid", session.AmountTotal, session.Currency, checkoutId);
+    }
+
+    public async Task<string> CreateTransferAsync(Guid checkoutId, Guid enterpriseId, string destination,
+        string paymentIntentId, long amountMinor, CancellationToken cancellationToken)
+    {
+        if (amountMinor <= 0) throw new ArgumentOutOfRangeException(nameof(amountMinor));
+        var client = await CreateStoredCheckoutClientAsync(cancellationToken);
+        var intent = await new PaymentIntentService(client).GetAsync(paymentIntentId, cancellationToken: cancellationToken);
+        if (string.IsNullOrWhiteSpace(intent.LatestChargeId)) throw new InvalidOperationException("Paid Stripe checkout has no charge to transfer.");
+        var transfer = await new TransferService(client).CreateAsync(new TransferCreateOptions
+        {
+            Amount = amountMinor,
+            Currency = configuration["Storefront:Checkout:StripeTest:Currency"] ?? "brl",
+            Destination = destination,
+            SourceTransaction = intent.LatestChargeId,
+            TransferGroup = TransferGroup(checkoutId),
+            Metadata = new Dictionary<string, string>
+            {
+                ["checkout_id"] = checkoutId.ToString(),
+                ["enterprise_id"] = enterpriseId.ToString()
+            }
+        }, new RequestOptions { IdempotencyKey = $"limen-store-transfer:{checkoutId:N}:{enterpriseId:N}" }, cancellationToken);
+        return transfer.Id;
+    }
+
+    public async Task<string> CreateRefundAsync(Guid checkoutId, Guid enterpriseId, string paymentIntentId,
+        long amountMinor, CancellationToken cancellationToken)
+    {
+        if (amountMinor <= 0) throw new ArgumentOutOfRangeException(nameof(amountMinor));
+        var refund = await new RefundService(await CreateStoredCheckoutClientAsync(cancellationToken)).CreateAsync(new RefundCreateOptions
+        {
+            PaymentIntent = paymentIntentId,
+            Amount = amountMinor,
+            Metadata = new Dictionary<string, string>
+            {
+                ["checkout_id"] = checkoutId.ToString(),
+                ["enterprise_id"] = enterpriseId.ToString()
+            }
+        }, new RequestOptions { IdempotencyKey = $"limen-store-refund:{checkoutId:N}:{enterpriseId:N}" }, cancellationToken);
+        if (!string.Equals(refund.Status, "succeeded", StringComparison.Ordinal))
+            throw new InvalidOperationException("Stripe has not confirmed the store's refund yet.");
+        return refund.Id;
+    }
+
+    private async Task<StripeClient> CreateClientAsync(CancellationToken cancellationToken)
+    {
+        if (!bool.TryParse(configuration["Storefront:Checkout:StripeTest:Enabled"], out var enabled) || !enabled)
+            throw new InvalidOperationException("Stripe Checkout is disabled.");
+        return await CreateTestClientAsync(cancellationToken);
+    }
+
+    // Settling a previously created test checkout must remain possible after new sessions are disabled.
+    private Task<StripeClient> CreateStoredCheckoutClientAsync(CancellationToken cancellationToken) => CreateTestClientAsync(cancellationToken);
+
+    private async Task<StripeClient> CreateTestClientAsync(CancellationToken cancellationToken)
+    {
+        var secretName = configuration["Storefront:Checkout:StripeTest:SecretKeyName"];
+        if (string.IsNullOrWhiteSpace(secretName)) throw new InvalidOperationException("Stripe Checkout credentials are unavailable.");
+        var key = await secrets.GetKMSKeyAsync(secretName, cancellationToken);
+        if (!key.StartsWith("sk_test_", StringComparison.Ordinal))
+            throw new InvalidOperationException("Stripe Checkout requires a test-mode API key.");
+        return new StripeClient(key);
+    }
+
+    internal static long ToMinor(decimal amount) => checked((long)Math.Round(amount * 100m, 0, MidpointRounding.AwayFromZero));
+    private static string TransferGroup(Guid checkoutId) => $"limen-{checkoutId:N}";
+}

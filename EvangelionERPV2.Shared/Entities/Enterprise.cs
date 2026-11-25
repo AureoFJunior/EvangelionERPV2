@@ -45,6 +45,15 @@ namespace EvangelionERPV2.Shared.Entities
         [MaxLength(64)]
         public string? StripeConnectedAccountId { get; set; }
 
+        /// <summary>Stripe Billing customer for this ERP SaaS tenant (separate from Limen shoppers and Connect).</summary>
+        [MaxLength(64)] public string? SaasStripeCustomerId { get; set; }
+        [MaxLength(64)] public string? SaasStripeSubscriptionId { get; set; }
+        [MaxLength(24)] public string? SaasSubscriptionStatus { get; set; }
+        [MaxLength(12)] public string? SaasSubscriptionInterval { get; set; }
+        public DateTime? SaasSubscriptionPeriodEndUtc { get; set; }
+        public bool SaasSubscriptionCancelAtPeriodEnd { get; set; }
+        public DateTime? SaasStripeLastEventCreatedUtc { get; set; }
+
         /// <summary>
         /// Whether that account may actually take PIX.
         /// </summary>
