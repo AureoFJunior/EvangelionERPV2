@@ -9,7 +9,8 @@ using Stripe.Checkout;
 
 namespace EvangelionERPV2.StorefrontModule.Application.Services;
 
-public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider secrets, IConfiguration configuration) : ISaasBillingService
+public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider secrets, IConfiguration configuration,
+    IStripeClient? stripeClient = null) : ISaasBillingService
 {
     private const string ConfigPath = "Stripe:SaasBilling";
 
@@ -211,7 +212,7 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
             ? enterprise.SaasStripeCustomerId
             : throw new SaasBillingConflictException("Start a subscription before managing payment methods.");
 
-    private static async Task<PaymentMethod> RequireCustomerPaymentMethodAsync(StripeClient client, string customerId,
+    private static async Task<PaymentMethod> RequireCustomerPaymentMethodAsync(IStripeClient client, string customerId,
         string paymentMethodId, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(paymentMethodId)) throw new ArgumentException("A payment method is required.");
@@ -239,7 +240,18 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
         catch (Exception exception) when (exception is StripeException or FormatException)
         { throw new StripeWebhookSignatureException("Invalid Stripe signature.", exception); }
 
-        if (await context.SaasStripeWebhookEvents.AnyAsync(row => row.StripeEventId == stripeEvent.Id, cancellationToken)) return;
+        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+        var processed = new SaasStripeWebhookEvent { Id = Guid.NewGuid(), StripeEventId = stripeEvent.Id,
+            Type = stripeEvent.Type, ProcessedAtUtc = DateTime.UtcNow };
+        context.SaasStripeWebhookEvents.Add(processed);
+        try { await context.SaveChangesAsync(cancellationToken); }
+        catch (DbUpdateException)
+        {
+            context.Entry(processed).State = EntityState.Detached;
+            if (await context.SaasStripeWebhookEvents.AnyAsync(row => row.StripeEventId == stripeEvent.Id, cancellationToken)) return;
+            throw;
+        }
+
         var createdAt = stripeEvent.Created;
         Enterprise? enterprise = null;
         string? customerId = null;
@@ -281,9 +293,8 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
             enterprise.SaasStripeLastEventCreatedUtc = createdAt;
         }
 
-        context.SaasStripeWebhookEvents.Add(new SaasStripeWebhookEvent { Id = Guid.NewGuid(), StripeEventId = stripeEvent.Id,
-            Type = stripeEvent.Type, ProcessedAtUtc = DateTime.UtcNow });
         await context.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
     }
 
     private Task<Enterprise> GetEnterpriseAsync(Guid enterpriseId, CancellationToken cancellationToken) => context.Enterprise
@@ -293,8 +304,9 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
     private void EnsureEnabled() { if (!IsEnabled()) throw new InvalidOperationException("SaaS Stripe billing is disabled."); }
     private long? ReadAmount(string name) => long.TryParse(configuration[$"{ConfigPath}:{name}"], NumberStyles.None, CultureInfo.InvariantCulture, out var value) ? value : null;
 
-    private async Task<StripeClient> CreateClientAsync(CancellationToken cancellationToken)
+    private async Task<IStripeClient> CreateClientAsync(CancellationToken cancellationToken)
     {
+        if (stripeClient is not null) return stripeClient;
         var name = configuration[$"{ConfigPath}:SecretKeyName"];
         if (string.IsNullOrWhiteSpace(name)) throw new InvalidOperationException("SaaS Stripe credentials are not configured.");
         var key = await secrets.GetKMSKeyAsync(name, cancellationToken);
