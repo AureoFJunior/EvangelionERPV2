@@ -4,6 +4,7 @@ using EvangelionERPV2.StorefrontModule.Application.Services;
 using EvangelionERPV2.Web.Security;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Serilog;
 
 namespace EvangelionERPV2.Web.Controllers;
 
@@ -17,7 +18,7 @@ public sealed class SaasBillingController(ISaasBillingService billing) : Control
     {
         if (!TryGetEnterpriseId(out var enterpriseId)) return Unauthorized();
         try { return Ok(await billing.GetOverviewAsync(enterpriseId, cancellationToken)); }
-        catch (InvalidOperationException ex) { return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = ex.Message }); }
+        catch (InvalidOperationException ex) { return Unavailable(ex); }
     }
 
     [HttpPost]
@@ -28,7 +29,7 @@ public sealed class SaasBillingController(ISaasBillingService billing) : Control
         try { return Ok(await billing.CreateCheckoutAsync(enterpriseId, request.Interval, cancellationToken)); }
         catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
         catch (SaasBillingConflictException ex) { return Conflict(new { message = ex.Message }); }
-        catch (InvalidOperationException ex) { return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = ex.Message }); }
+        catch (InvalidOperationException ex) { return Unavailable(ex); }
     }
 
     [HttpPost]
@@ -38,7 +39,7 @@ public sealed class SaasBillingController(ISaasBillingService billing) : Control
         if (!TryGetEnterpriseId(out var enterpriseId)) return Unauthorized();
         try { return Ok(await billing.CreateCardSetupCheckoutAsync(enterpriseId, cancellationToken)); }
         catch (SaasBillingConflictException ex) { return Conflict(new { message = ex.Message }); }
-        catch (InvalidOperationException ex) { return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = ex.Message }); }
+        catch (InvalidOperationException ex) { return Unavailable(ex); }
     }
 
     [HttpPut]
@@ -49,7 +50,7 @@ public sealed class SaasBillingController(ISaasBillingService billing) : Control
         try { await billing.SetDefaultPaymentMethodAsync(enterpriseId, request.PaymentMethodId, cancellationToken); return NoContent(); }
         catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
         catch (SaasBillingConflictException ex) { return Conflict(new { message = ex.Message }); }
-        catch (InvalidOperationException ex) { return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = ex.Message }); }
+        catch (InvalidOperationException ex) { return Unavailable(ex); }
     }
 
     [HttpDelete]
@@ -60,7 +61,7 @@ public sealed class SaasBillingController(ISaasBillingService billing) : Control
         try { await billing.RemovePaymentMethodAsync(enterpriseId, paymentMethodId, cancellationToken); return NoContent(); }
         catch (ArgumentException ex) { return BadRequest(new { message = ex.Message }); }
         catch (SaasBillingConflictException ex) { return Conflict(new { message = ex.Message }); }
-        catch (InvalidOperationException ex) { return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = ex.Message }); }
+        catch (InvalidOperationException ex) { return Unavailable(ex); }
     }
 
     [HttpPut]
@@ -71,7 +72,7 @@ public sealed class SaasBillingController(ISaasBillingService billing) : Control
         if (request.CancelAtPeriodEnd is null) return BadRequest(new { message = "CancelAtPeriodEnd is required." });
         try { await billing.UpdateSubscriptionCancellationAsync(enterpriseId, request.CancelAtPeriodEnd.Value, cancellationToken); return NoContent(); }
         catch (SaasBillingConflictException ex) { return Conflict(new { message = ex.Message }); }
-        catch (InvalidOperationException ex) { return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = ex.Message }); }
+        catch (InvalidOperationException ex) { return Unavailable(ex); }
     }
 
     [HttpPost]
@@ -88,6 +89,12 @@ public sealed class SaasBillingController(ISaasBillingService billing) : Control
             return Ok();
         }
         catch (StripeWebhookSignatureException) { return BadRequest(); }
+    }
+
+    private ObjectResult Unavailable(InvalidOperationException exception)
+    {
+        Log.Logger.Warning(exception, "SaaS billing request failed");
+        return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Billing is temporarily unavailable." });
     }
 
     private bool TryGetEnterpriseId(out Guid enterpriseId) =>
