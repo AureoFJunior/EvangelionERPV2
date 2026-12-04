@@ -371,12 +371,16 @@ jobs:
         run: |
           set -euo pipefail
           # Unpacked beside its final name and moved into place, so a dropped connection never
-          # leaves a half-copied release that a later deploy or rollback would trust.
-          tar -C bundle -czf - . | ssh vps "set -e; rm -rf '${APP_DIR}/releases/${SHA}.partial'; \
-            mkdir -p '${APP_DIR}/releases/${SHA}.partial'; \
-            tar -xzf - -C '${APP_DIR}/releases/${SHA}.partial'; \
-            rm -rf '${APP_DIR}/releases/${SHA}'; \
-            mv '${APP_DIR}/releases/${SHA}.partial' '${APP_DIR}/releases/${SHA}'"
+          # leaves a half-copied release that a later deploy or rollback would trust. Redeploying the
+          # running sha swaps by rename instead of deleting first, so `current` is never left
+          # pointing at a directory that is gone.
+          tar -C bundle -czf - . | ssh vps "set -e; cd '${APP_DIR}/releases'; \
+            rm -rf '${SHA}.partial' '${SHA}.old'; \
+            mkdir '${SHA}.partial'; \
+            tar -xzf - -C '${SHA}.partial'; \
+            if [ -e '${SHA}' ]; then mv -T '${SHA}' '${SHA}.old'; fi; \
+            mv -T '${SHA}.partial' '${SHA}'; \
+            rm -rf '${SHA}.old'"
 
       - name: Deploy
         env:
