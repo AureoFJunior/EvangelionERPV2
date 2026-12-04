@@ -108,7 +108,7 @@ echo "==> Firewall"
 # Whatever port sshd really listens on, not just 22: the workflow supports HOSTGATOR_PORT, and a
 # firewall that only opens 22 would lock out a box moved to another port.
 mkdir -p /run/sshd
-ssh_ports="$(sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }')"
+ssh_ports="$(sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }' || true)"
 [[ -n "$ssh_ports" ]] || ssh_ports=22
 for port in $ssh_ports; do
   ufw allow "$port/tcp" >/dev/null
