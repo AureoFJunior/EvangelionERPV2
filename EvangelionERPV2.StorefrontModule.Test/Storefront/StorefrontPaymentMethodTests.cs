@@ -159,8 +159,8 @@ public sealed class StorefrontPaymentMethodTests : IDisposable
             Assert.True((await context.StorefrontPaymentProfile.SingleAsync()).IsDeleting);
         }
 
-        Assert.True(await service.RemoveAllAsync(ShopperId, CancellationToken.None));
-        Assert.True(await service.RemoveAllAsync(ShopperId, CancellationToken.None));
+        await service.RemoveAllAsync(ShopperId, CancellationToken.None);
+        await service.RemoveAllAsync(ShopperId, CancellationToken.None);
         using (var context = database.CreateContext())
         {
             Assert.Empty(await context.StorefrontSavedPaymentMethods.ToListAsync());

@@ -351,7 +351,7 @@ namespace EvangelionERPV2.Web.Controllers
         [ProducesResponseType(204)]
         public async Task<IActionResult> DetachShopper(Guid shopperId)
         {
-            if (!await _paymentMethods.RemoveAllAsync(shopperId, HttpContext.RequestAborted)) return Conflict();
+            await _paymentMethods.RemoveAllAsync(shopperId, HttpContext.RequestAborted);
             await _checkoutService.DetachShopperAsync(shopperId);
             return NoContent();
         }

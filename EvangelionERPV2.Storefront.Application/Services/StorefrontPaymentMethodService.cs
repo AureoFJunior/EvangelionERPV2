@@ -219,13 +219,13 @@ public sealed class StorefrontPaymentMethodService(
         return true;
     }
 
-    public async Task<bool> RemoveAllAsync(Guid shopperId, CancellationToken cancellationToken)
+    public async Task RemoveAllAsync(Guid shopperId, CancellationToken cancellationToken)
     {
         StorefrontPaymentProfile? profile;
         await using (var gate = await context.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken))
         {
             profile = await context.StorefrontPaymentProfile.SingleOrDefaultAsync(item => item.ShopperId == shopperId, cancellationToken);
-            if (profile is null) return true;
+            if (profile is null) return;
             if (!profile.IsDeleting)
             {
                 profile.IsDeleting = true;
@@ -262,7 +262,6 @@ public sealed class StorefrontPaymentMethodService(
         context.StorefrontPaymentSetup.RemoveRange(setups);
         context.StorefrontPaymentProfile.Remove(profile);
         await context.SaveChangesAsync(cancellationToken);
-        return true;
     }
 
     private async Task<string> GetOrCreateCustomerAsync(Guid shopperId, CancellationToken cancellationToken)

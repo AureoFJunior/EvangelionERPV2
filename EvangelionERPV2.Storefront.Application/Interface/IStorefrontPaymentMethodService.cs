@@ -14,5 +14,5 @@ public interface IStorefrontPaymentMethodService
 
     Task<bool> RemoveAsync(Guid shopperId, Guid id, CancellationToken cancellationToken);
 
-    Task<bool> RemoveAllAsync(Guid shopperId, CancellationToken cancellationToken);
+    Task RemoveAllAsync(Guid shopperId, CancellationToken cancellationToken);
 }
