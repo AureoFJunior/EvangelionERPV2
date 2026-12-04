@@ -757,9 +757,15 @@ Secrets Manager for secrets and S3 for photos and backups. No EC2, no RDS.
    `https://<HOSTGATOR_PUBLIC_HOST>/health` answers `Healthy`. If the API never reports healthy from
    inside the network, the deploy puts the previous release's images and `current` back, starts it
    and fails; on the very first deploy there is nothing to go back to, so it only fails.
-8. **Restore drill**, before relying on it and then monthly:
-   `sudo -iu deploy /opt/evangelion/current/scripts/vps-db-restore-drill.sh s3://<bucket>/sql/<yyyy>/<mm>/<file>.bak.gz.gpg`,
-   run on a machine that has the private key imported (the VPS does not).
+8. **Restore drill**, before relying on it and then monthly. From the machine that holds the
+   private key, with AWS access to the bucket: it decrypts there and streams the plain backup to the
+   VPS, which restores it into a scratch database, checks it and drops it. The key never touches
+   the VPS.
+
+   ```bash
+   aws s3 cp s3://<bucket>/sql/<yyyy>/<mm>/<file>.bak.gz.gpg - | gpg --decrypt |
+     ssh root@<vps> sudo -iu deploy /opt/evangelion/current/scripts/vps-db-restore-drill.sh -
+   ```
 
 **Routine operations**
 

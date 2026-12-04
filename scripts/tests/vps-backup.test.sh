@@ -84,4 +84,9 @@ rc=0; "$REPO/scripts/vps-db-restore-drill.sh" "$T/enc.bak.gz.gpg" >/dev/null 2>&
 [[ $rc -eq 0 ]] && grep -q 'gpg --batch --decrypt' "$STUB_LOG" && r=ok || r=bad
 check "drill decrypts a .gpg source" "$r"
 
+reset
+rc=0; gzip -c <<< "backup" | "$REPO/scripts/vps-db-restore-drill.sh" - >/dev/null 2>&1 || rc=$?
+[[ $rc -eq 0 ]] && grep -q 'RESTORE DATABASE' "$STUB_LOG" && ! grep -q '^gpg ' "$STUB_LOG" && ! grep -q '^aws ' "$STUB_LOG" && r=ok || r=bad
+check "drill restores a plain .bak.gz streamed on stdin, without gpg or aws" "$r"
+
 exit $FAILED

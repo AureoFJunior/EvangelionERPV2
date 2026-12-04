@@ -6,10 +6,16 @@
 # guess. With no argument it uses the newest local backup; pass an s3:// URI to test what is off
 # the box, which is the copy that matters when the disk is gone.
 #
-# Off-box copies are GPG-encrypted (.bak.gz.gpg). Run the drill where the private key is imported
-# (gpg --import); the VPS does not have it, so decrypt there only for a real disaster restore.
+# Off-box copies are GPG-encrypted (.bak.gz.gpg) and the VPS has no private key, so for those
+# decrypt where the key lives and stream the plain .bak.gz in on stdin with "-":
 #
-# Usage: vps-db-restore-drill.sh [backup.bak.gz | backup.bak.gz.gpg | s3://.../backup.bak.gz.gpg]
+#   aws s3 cp s3://<bucket>/sql/<yyyy>/<mm>/<file>.bak.gz.gpg - | gpg --decrypt |
+#     ssh root@<vps> sudo -iu deploy /opt/evangelion/current/scripts/vps-db-restore-drill.sh -
+#
+# A .gpg file or s3:// URI as the argument decrypts on the VPS, which only works once the key has
+# been imported there for a real disaster restore.
+#
+# Usage: vps-db-restore-drill.sh [- | backup.bak.gz | backup.bak.gz.gpg | s3://.../backup.bak.gz.gpg]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,7 +29,8 @@ SCRATCH_DB="${DATABASE}_RestoreDrill"
 SOURCE="${1:-}"
 
 if [[ -z "$SOURCE" ]]; then
-  SOURCE="$(ls -1t "$HOST_DIR"/*.bak.gz 2>/dev/null | head -n 1 || true)"
+  SOURCE="$(find "$HOST_DIR" -maxdepth 1 -name '*.bak.gz' -printf '%T@ %p\n' 2>/dev/null |
+    sort -rn | head -n 1 | cut -d' ' -f2- || true)"
   [[ -n "$SOURCE" ]] || { echo "No backup in $HOST_DIR." >&2; exit 1; }
 fi
 
@@ -36,8 +43,10 @@ if [[ "$SOURCE" == s3://* ]]; then
   SOURCE="$TMP"
 fi
 
-echo "==> Restoring $(basename "$SOURCE") as $SCRATCH_DB"
-if [[ "$SOURCE" == *.gpg ]]; then
+echo "==> Restoring $(basename -- "$SOURCE") as $SCRATCH_DB"
+if [[ "$SOURCE" == - ]]; then
+  gunzip -c
+elif [[ "$SOURCE" == *.gpg ]]; then
   gpg --batch --decrypt "$SOURCE" | gunzip -c
 else
   gunzip -c "$SOURCE"
