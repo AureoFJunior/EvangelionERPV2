@@ -119,6 +119,7 @@ jobs:
   # builds the API's host, which resolves its startup secrets; the Development environment with
   # plain: placeholders satisfies that without AWS access. None of these values reach the script.
   migrations_script:
+    if: ${{ vars.DEPLOY_TARGET == 'hostgator' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
