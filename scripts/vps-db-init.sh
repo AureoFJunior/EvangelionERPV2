@@ -48,6 +48,9 @@ APP_PASSWORD="$(connection_value 'password|pwd')"
 [[ "$APP_USER" != "sa" ]] || { echo "The app must not connect as sa." >&2; exit 1; }
 [[ "$APP_USER" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] ||
   { echo "Login name '$APP_USER' must be a plain identifier." >&2; exit 1; }
+# QUOTENAME returns NULL past 128 characters, and EXEC of a NULL statement does nothing at all.
+(( ${#APP_PASSWORD} <= 128 )) ||
+  { echo "The password in $SECRET_ID is longer than SQL Server's 128 characters." >&2; exit 1; }
 
 database_exists || { echo "No database $DATABASE yet. Run vps-db-update.sh first." >&2; exit 1; }
 
@@ -69,6 +72,7 @@ DECLARE @sql nvarchar(max) =
               + N', CHECK_POLICY = ON, CHECK_EXPIRATION = OFF, DEFAULT_DATABASE = ' + QUOTENAME(N'$(Database)')
          ELSE N'ALTER LOGIN ' + QUOTENAME(N'$(AppUser)') + N' WITH PASSWORD = ' + QUOTENAME(@password, '''')
     END;
+IF @sql IS NULL THROW 50000, N'Login statement is NULL; the password could not be quoted.', 1;
 EXEC (@sql);
 GO
 USE [$(Database)];

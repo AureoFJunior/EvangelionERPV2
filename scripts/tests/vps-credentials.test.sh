@@ -104,6 +104,16 @@ else
   fail "3 vps-db-init.sh ran: $(cat "$WORK/init.out")"
 fi
 
+LONG_PW="$(printf 'x%.0s' {1..129})"
+: > "$STUB_LOG"
+if STUB_DB_PASSWORD="$LONG_PW" STUB_DB_EXISTS=1 APP_DIR="$WORK/app" ENV_FILE="$WORK/app/.env" bash "$ROOT/scripts/vps-db-init.sh" > "$WORK/init.out" 2>&1; then
+  fail "3b a 129-character password is refused"
+elif grep -q 'sqlcmd.*AppUser' "$STUB_LOG"; then
+  fail "3b refused, but only after running sqlcmd"
+else
+  pass "3b a 129-character password is refused before sqlcmd"
+fi
+
 # 4. vps-bootstrap.sh: install_authorized_key, extracted from the script (it cannot run unprivileged).
 sed -n '/^install_authorized_key() {/,/^}/p' "$ROOT/scripts/vps-bootstrap.sh" > "$WORK/func.sh"
 if [[ ! -s "$WORK/func.sh" ]]; then
