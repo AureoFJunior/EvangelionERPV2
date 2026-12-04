@@ -235,7 +235,7 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
         if (string.IsNullOrWhiteSpace(secretName)) throw new InvalidOperationException("SaaS billing webhook is not configured.");
         var webhookSecret = await secrets.GetKMSKeyAsync(secretName, cancellationToken);
         Event stripeEvent;
-        try { stripeEvent = EventUtility.ConstructEvent(payload, signature, webhookSecret); }
+        try { stripeEvent = EventUtility.ConstructEvent(payload, signature, webhookSecret, throwOnApiVersionMismatch: false); }
         catch (Exception exception) when (exception is StripeException or FormatException)
         { throw new StripeWebhookSignatureException("Invalid Stripe signature.", exception); }
 
