@@ -250,4 +250,42 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
         Assert.Equal(expected, parts);
         Assert.Equal(total, parts.Sum());
     }
+
+    [Fact]
+    public async Task ATinyStoreWhoseFeeShareCoversItsShare_GetsNoTransfer_AndSettlementStillCompletes()
+    {
+        var big = Build.ListedShop("big", "Loja Grande");
+        var tiny = Build.ListedShop("tiny", "Loja Mínima");
+        big.StripeConnectedAccountId = "acct_big";
+        tiny.StripeConnectedAccountId = "acct_tiny";
+        tiny.StorefrontShippingFee = 0m;
+        var sofa = Build.Item(big, "Sofá", 9980m);
+        var sticker = Build.Item(tiny, "Adesivo", 0.01m);
+        await _database.SeedAsync(big, tiny, sofa, sticker);
+        _stripe.Setup(provider => provider.ValidateConnectedAccountsAsync(It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _stripe.Setup(provider => provider.CreateSessionAsync(It.IsAny<StorefrontCheckout>(), It.IsAny<StorefrontQuoteDTO>(),
+                It.IsAny<string>(), null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StripeCheckoutSessionSnapshot("cs_1", "https://checkout.stripe.com/cs_1", "cs_1_secret", "pi_1", "unpaid"));
+        var created = await Service().CreateAsync(new StorefrontCheckoutRequestDTO(
+            [new StorefrontCartLineDTO(sofa.Id, 1), new StorefrontCartLineDTO(sticker.Id, 1)],
+            new StorefrontCustomerDTO("ana@example.com", "Ana Souza", "52998224725", "11987654321", false),
+            new StorefrontAddressDTO("01310100", "Avenida Paulista", "1000", null, "Bela Vista", "São Paulo", "SP"),
+            StorefrontPaymentMethod.Pix, 10000.01m, null));
+        StorefrontCheckout checkout;
+        using (var read = _database.CreateContext())
+            checkout = await read.StorefrontCheckout.AsNoTracking().SingleAsync(c => c.Id == created.Checkout!.Id);
+        TransfersSucceed(feeMinor: 39999);
+        Delivers("paid", Paid(checkout));
+
+        await Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None);
+
+        using var context = _database.CreateContext();
+        Assert.Equal((int)StorefrontCheckoutStatus.Paid, (await context.StorefrontCheckout.SingleAsync()).Status);
+        var transfers = await context.StorefrontPaymentTransfers.ToListAsync();
+        Assert.Equal((0L, ""), transfers.Where(t => t.EnterpriseId == tiny.Id).Select(t => (t.AmountMinor, t.StripeTransferId)).Single());
+        Assert.Equal(1000000L - 39998, transfers.Single(t => t.EnterpriseId == big.Id).AmountMinor);
+        _stripe.Verify(provider => provider.CreateTransferAsync(It.IsAny<Guid>(), tiny.Id, It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<long>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
 }

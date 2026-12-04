@@ -410,8 +410,11 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                 .SingleOrDefaultAsync();
             if (string.IsNullOrWhiteSpace(destination)) throw new InvalidOperationException("Store has no connected Stripe account for transfer.");
             var fee = await _stripeCheckout.GetChargeFeeAsync(checkout.StripePaymentIntentId, CancellationToken.None);
-            var amountMinor = share - AllocateMinor(fee, weights)[index];
-            var transferId = await _stripeCheckout.CreateTransferAsync(checkout.Id, enterpriseId, destination,
+            var amountMinor = Math.Max(0, share - AllocateMinor(fee, weights)[index]);
+            if (amountMinor == 0)
+                Log.Logger.Warning("Limen checkout [{CheckoutId}]: the Stripe fee share covers all of enterprise [{EnterpriseId}]'s share; " +
+                    "no transfer, the platform absorbs the excess fee", checkout.Id, enterpriseId);
+            var transferId = amountMinor == 0 ? "" : await _stripeCheckout.CreateTransferAsync(checkout.Id, enterpriseId, destination,
                 checkout.StripePaymentIntentId, amountMinor, CancellationToken.None);
             await AddOnceAsync(_context.StorefrontPaymentTransfers, new StorefrontPaymentTransfer
             {
