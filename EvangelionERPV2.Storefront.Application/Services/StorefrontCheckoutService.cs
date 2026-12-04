@@ -352,6 +352,32 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
         /// </summary>
         private async Task<StorefrontCheckout> SettleAsync(Guid id, bool refundLastStore)
         {
+            try
+            {
+                return await SettleOnceAsync(id, refundLastStore);
+            }
+            catch
+            {
+                _context.ChangeTracker.Clear();
+                var now = Now;
+                await _context.StorefrontCheckout.Where(c => c.Id == id).ExecuteUpdateAsync(set => set
+                    .SetProperty(c => c.SettleAttempts, c => c.SettleAttempts + 1)
+                    .SetProperty(c => c.UpdatedAt, now));
+                var failed = await _context.StorefrontCheckout.AsNoTracking().FirstAsync(c => c.Id == id);
+                if (failed.SettleAttempts == MaxSettleAttempts)
+                {
+                    var outcomes = Read<List<StorefrontOutcomeDTO>>(failed.OutcomesJson);
+                    var pending = Read<StorefrontQuoteDTO>(failed.QuoteJson).Stores
+                        .Where(store => store.Slug != "" && store.Subtotal > 0 && outcomes.All(o => o.Slug != store.Slug))
+                        .Select(store => store.Name).ToList();
+                    await NotifyPlatformAsync(failed, pending);
+                }
+                throw;
+            }
+        }
+
+        private async Task<StorefrontCheckout> SettleOnceAsync(Guid id, bool refundLastStore)
+        {
             var checkout = await _context.StorefrontCheckout.AsNoTracking().FirstAsync(c => c.Id == id);
             var quote = Read<StorefrontQuoteDTO>(checkout.QuoteJson);
             var outcomes = Read<List<StorefrontOutcomeDTO>>(checkout.OutcomesJson);

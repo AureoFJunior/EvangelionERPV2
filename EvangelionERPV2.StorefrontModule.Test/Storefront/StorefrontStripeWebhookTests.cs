@@ -288,4 +288,37 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
         _stripe.Verify(provider => provider.CreateTransferAsync(It.IsAny<Guid>(), tiny.Id, It.IsAny<string>(), It.IsAny<string>(),
             It.IsAny<long>(), It.IsAny<CancellationToken>()), Times.Never);
     }
+
+    [Fact]
+    public async Task ASettlementThatKeepsThrowing_CountsEachAttempt_StopsBeingSweptAtTheLimit_AndAlertsThePlatformOnce()
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync();
+        await _database.SeedAsync(new User
+        {
+            Id = Guid.NewGuid(), FirstName = "Limen", LastName = "Storefront", UserName = "limen", Password = "x", Email = "s@limen.local",
+            ProfilePicture = "", PhoneNumber = "", IsServiceAccount = true, EnterpriseId = StorefrontTestContext.PlatformEnterpriseId, IsActive = true
+        });
+        _stripe.Setup(provider => provider.GetChargeFeeAsync("pi_1", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Stripe has not reported the charge's balance transaction yet."));
+        Delivers("paid", Paid(checkout));
+        async Task<int> AttemptsAsync()
+        {
+            using var context = _database.CreateContext();
+            return (await context.StorefrontCheckout.SingleAsync()).SettleAttempts;
+        }
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None));
+        Assert.Equal(1, await AttemptsAsync());
+        Assert.Equal(1, await Service().RetryStuckSettlementsAsync(TimeSpan.Zero, CancellationToken.None));
+        Assert.Equal(2, await AttemptsAsync());
+        Assert.Equal(1, await Service().RetryStuckSettlementsAsync(TimeSpan.Zero, CancellationToken.None));
+        Assert.Equal(StorefrontCheckoutService.MaxSettleAttempts, await AttemptsAsync());
+        Assert.Equal(0, await Service().RetryStuckSettlementsAsync(TimeSpan.Zero, CancellationToken.None));
+
+        using var check = _database.CreateContext();
+        Assert.Equal((int)StorefrontCheckoutStatus.Settling, (await check.StorefrontCheckout.SingleAsync()).Status);
+        var alert = await check.Notification.SingleAsync();
+        Assert.Equal(EnumNotificationSeverity.Critical, alert.Severity);
+        Assert.Contains("Cerâmica Aurora", alert.Body);
+    }
 }

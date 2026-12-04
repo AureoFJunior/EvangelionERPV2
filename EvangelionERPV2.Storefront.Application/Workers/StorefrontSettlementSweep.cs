@@ -17,7 +17,8 @@ namespace EvangelionERPV2.StorefrontModule.Application.Workers
 
         public override string LeaseKey => "eva:lease:storefront-settlement-sweep";
 
-        public override TimeSpan TimeUntilNextRun(DateTime utcNow) => TimeSpan.FromMinutes(1);
+        // A 5-minute slot holds the lease for 4, longer than a 50-checkout pass, so replicas never overlap passes.
+        public override TimeSpan TimeUntilNextRun(DateTime utcNow) => TimeSpan.FromMinutes(5);
 
         protected override async Task RunPassAsync(CancellationToken stoppingToken)
         {
