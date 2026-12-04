@@ -43,6 +43,14 @@ if [[ "$SOURCE" == s3://* ]]; then
   SOURCE="$TMP"
 fi
 
+# Set before the copy: a stream that breaks halfway must not leave a plaintext .bak behind, and the
+# backup pruning only matches *.bak.gz.
+cleanup_container() {
+  sa_sqlcmd -Q "IF DB_ID(N'$SCRATCH_DB') IS NOT NULL BEGIN ALTER DATABASE [$SCRATCH_DB] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [$SCRATCH_DB]; END" >/dev/null || true
+  docker exec "$SQL_CONTAINER" rm -f "$CONTAINER_DIR/$WORK" || true
+}
+trap 'cleanup_container; rm -f "${TMP:-}"' EXIT
+
 echo "==> Restoring $(basename -- "$SOURCE") as $SCRATCH_DB"
 if [[ "$SOURCE" == - ]]; then
   gunzip -c
@@ -51,12 +59,6 @@ elif [[ "$SOURCE" == *.gpg ]]; then
 else
   gunzip -c "$SOURCE"
 fi | docker exec -i "$SQL_CONTAINER" sh -c "cat > '$CONTAINER_DIR/$WORK'"
-
-cleanup_container() {
-  sa_sqlcmd -Q "IF DB_ID(N'$SCRATCH_DB') IS NOT NULL BEGIN ALTER DATABASE [$SCRATCH_DB] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [$SCRATCH_DB]; END" >/dev/null || true
-  docker exec "$SQL_CONTAINER" rm -f "$CONTAINER_DIR/$WORK" || true
-}
-trap 'cleanup_container; rm -f "${TMP:-}"' EXIT
 
 # The logical file names come from the backup itself, so MOVE works whatever they are called.
 FILES="$(sa_sqlcmd -h -1 -W -s '|' -Q "SET NOCOUNT ON; RESTORE FILELISTONLY FROM DISK = N'$CONTAINER_DIR/$WORK';" |

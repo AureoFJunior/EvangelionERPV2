@@ -89,4 +89,10 @@ rc=0; gzip -c <<< "backup" | "$REPO/scripts/vps-db-restore-drill.sh" - >/dev/nul
 [[ $rc -eq 0 ]] && grep -q 'RESTORE DATABASE' "$STUB_LOG" && ! grep -q '^gpg ' "$STUB_LOG" && ! grep -q '^aws ' "$STUB_LOG" && r=ok || r=bad
 check "drill restores a plain .bak.gz streamed on stdin, without gpg or aws" "$r"
 
+reset
+rc=0; printf 'not gzip' | "$REPO/scripts/vps-db-restore-drill.sh" - >/dev/null 2>&1 || rc=$?
+[[ $rc -ne 0 ]] && grep -qE '^docker exec evangelionerpv2_sqlserver rm -f /var/opt/mssql/backup/drill-.*\.bak$' "$STUB_LOG" &&
+  ! grep -q 'RESTORE' "$STUB_LOG" && r=ok || r=bad
+check "drill removes the partial .bak when the stream breaks" "$r"
+
 exit $FAILED
