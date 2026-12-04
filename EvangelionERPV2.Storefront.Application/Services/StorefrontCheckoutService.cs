@@ -370,13 +370,12 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
             if (outcome.Outcome == StorefrontOutcomeKind.RefundedOutOfStock)
             {
                 if (await _context.StorefrontPaymentRefunds.AnyAsync(row => row.CheckoutId == checkout.Id && row.EnterpriseId == enterpriseId)) return;
-                var refundId = await _stripeCheckout.CreateRefundAsync(checkout.Id, enterpriseId, checkout.StripePaymentIntentId, amountMinor, CancellationToken.None);
-                _context.StorefrontPaymentRefunds.Add(new StorefrontPaymentRefund
+                var refund = await _stripeCheckout.CreateRefundAsync(checkout.Id, enterpriseId, checkout.StripePaymentIntentId, amountMinor, CancellationToken.None);
+                await AddOnceAsync(_context.StorefrontPaymentRefunds, new StorefrontPaymentRefund
                 {
                     Id = Guid.NewGuid(), CheckoutId = checkout.Id, EnterpriseId = enterpriseId,
-                    StripeRefundId = refundId, AmountMinor = amountMinor, CreatedAt = Now
-                });
-                await _context.SaveChangesAsync();
+                    StripeRefundId = refund.Id, Status = refund.Status, AmountMinor = amountMinor, CreatedAt = Now
+                }, row => row.CheckoutId == checkout.Id && row.EnterpriseId == enterpriseId);
                 return;
             }
 
@@ -388,68 +387,137 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
             if (string.IsNullOrWhiteSpace(destination)) throw new InvalidOperationException("Store has no connected Stripe account for transfer.");
             var transferId = await _stripeCheckout.CreateTransferAsync(checkout.Id, enterpriseId, destination,
                 checkout.StripePaymentIntentId, amountMinor, CancellationToken.None);
-            _context.StorefrontPaymentTransfers.Add(new StorefrontPaymentTransfer
+            await AddOnceAsync(_context.StorefrontPaymentTransfers, new StorefrontPaymentTransfer
             {
                 Id = Guid.NewGuid(), CheckoutId = checkout.Id, EnterpriseId = enterpriseId,
                 StripeConnectedAccountId = destination, StripeTransferId = transferId,
                 AmountMinor = amountMinor, CreatedAt = Now
-            });
-            await _context.SaveChangesAsync();
+            }, row => row.CheckoutId == checkout.Id && row.EnterpriseId == enterpriseId);
+        }
+
+        /// <summary>False when a unique index says the row is already there — another delivery or settler won.</summary>
+        private async Task<bool> AddOnceAsync<T>(DbSet<T> set, T row, System.Linq.Expressions.Expression<Func<T, bool>> existing,
+            CancellationToken cancellationToken = default) where T : class
+        {
+            set.Add(row);
+            try
+            {
+                await _context.SaveChangesAsync(cancellationToken);
+                return true;
+            }
+            catch (DbUpdateException)
+            {
+                _context.Entry(row).State = EntityState.Detached;
+                if (await set.AnyAsync(existing, cancellationToken)) return false;
+                throw;
+            }
         }
 
         public async Task HandleStripeWebhookAsync(string payload, string signature, CancellationToken cancellationToken)
         {
             if (_stripeCheckout is null) throw new InvalidOperationException("Stripe Checkout provider is unavailable.");
             var webhook = await _stripeCheckout.VerifyWebhookAsync(payload, signature, cancellationToken);
-            if (await _context.StorefrontStripeWebhookEvents.AnyAsync(item => item.StripeEventId == webhook.EventId, cancellationToken)) return;
+            Guid? settle;
+            await using (var transaction = await _context.Database.BeginTransactionAsync(cancellationToken))
+            {
+                var recorded = await AddOnceAsync(_context.StorefrontStripeWebhookEvents, new StorefrontStripeWebhookEvent
+                {
+                    Id = Guid.NewGuid(), StripeEventId = webhook.EventId,
+                    StripeCheckoutSessionId = webhook.SessionId ?? webhook.Refund?.Id ?? "",
+                    Type = webhook.Type.Length > 40 ? webhook.Type[..40] : webhook.Type, ProcessedAt = Now, CreatedAt = Now
+                }, item => item.StripeEventId == webhook.EventId, cancellationToken);
+                if (!recorded) return;
+
+                settle = webhook.Refund is { } refund
+                    ? await ApplyRefundWebhookAsync(refund, cancellationToken)
+                    : await ApplyCheckoutSessionWebhookAsync(webhook, cancellationToken);
+                await _context.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+            }
+
+            if (settle is not { } checkoutId) return;
+            try
+            {
+                await SettleAsync(checkoutId, refundLastStore: false);
+            }
+            catch
+            {
+                _context.ChangeTracker.Clear();
+                await _context.StorefrontStripeWebhookEvents.Where(item => item.StripeEventId == webhook.EventId)
+                    .ExecuteDeleteAsync(CancellationToken.None);
+                throw;
+            }
+        }
+
+        /// <summary>The checkout to settle once the event is committed, or null.</summary>
+        private async Task<Guid?> ApplyCheckoutSessionWebhookAsync(StripeCheckoutWebhookSnapshot webhook, CancellationToken cancellationToken)
+        {
+            if (webhook.SessionId is null || webhook.Mode != "payment" || !Guid.TryParse(webhook.CheckoutId, out var metadataCheckoutId))
+            {
+                Log.Logger.Information("Stripe event [{EventId}] {Type} is not a Limen checkout; recorded and ignored", webhook.EventId, webhook.Type);
+                return null;
+            }
+
             var checkout = await _context.StorefrontCheckout.SingleOrDefaultAsync(
-                item => item.StripeCheckoutSessionId == webhook.SessionId, cancellationToken)
-                ?? throw new InvalidOperationException("Stripe Checkout Session is not recognized.");
-            if (!Guid.TryParse(webhook.CheckoutId, out var metadataCheckoutId) || metadataCheckoutId != checkout.Id ||
+                item => item.StripeCheckoutSessionId == webhook.SessionId, cancellationToken);
+            if (checkout is null)
+            {
+                Log.Logger.Warning("Stripe event [{EventId}] names Checkout Session [{SessionId}] that this ERP never created; recorded and ignored",
+                    webhook.EventId, webhook.SessionId);
+                return null;
+            }
+            if (metadataCheckoutId != checkout.Id ||
                 !string.Equals(webhook.Currency, "brl", StringComparison.OrdinalIgnoreCase) ||
                 webhook.AmountTotal != StripeCheckoutProvider.ToMinor(checkout.TotalWithInterest ?? checkout.TotalValue))
                 throw new InvalidOperationException("Stripe Checkout Session metadata, currency, or amount did not match the ERP checkout.");
-            if (!string.Equals(checkout.StripeCheckoutSessionId, webhook.SessionId, StringComparison.Ordinal) ||
-                (checkout.StripePaymentIntentId is not null && webhook.PaymentIntentId is not null && checkout.StripePaymentIntentId != webhook.PaymentIntentId))
+            if (checkout.StripePaymentIntentId is not null && webhook.PaymentIntentId is not null && checkout.StripePaymentIntentId != webhook.PaymentIntentId)
                 throw new InvalidOperationException("Stripe Checkout Session does not match the persisted payment state.");
 
             checkout.StripePaymentIntentId ??= webhook.PaymentIntentId;
             checkout.StripePaymentStatus = webhook.PaymentStatus;
-            var shouldSettle = webhook.Type is "checkout.session.completed" or "checkout.session.async_payment_succeeded";
-            if (shouldSettle && webhook.PaymentStatus == "paid")
+            if (webhook.Type is "checkout.session.completed" or "checkout.session.async_payment_succeeded" && webhook.PaymentStatus == "paid")
             {
                 if (string.IsNullOrWhiteSpace(checkout.StripePaymentIntentId)) throw new InvalidOperationException("Paid Stripe checkout has no PaymentIntent.");
+                if (checkout.Status == (int)StorefrontCheckoutStatus.Paid) return null;
                 checkout.PaidAt ??= Now;
                 checkout.Status = (int)StorefrontCheckoutStatus.Settling;
-                await _context.SaveChangesAsync(cancellationToken);
-                await SettleAsync(checkout.Id, refundLastStore: false);
+                return checkout.Id;
             }
-            else if (webhook.Type == "checkout.session.expired")
+            if (checkout.Status == (int)StorefrontCheckoutStatus.AwaitingPayment && webhook.Type == "checkout.session.expired")
+                checkout.Status = (int)StorefrontCheckoutStatus.Expired;
+            else if (checkout.Status == (int)StorefrontCheckoutStatus.AwaitingPayment && webhook.Type == "checkout.session.async_payment_failed")
             {
-                if (checkout.Status == (int)StorefrontCheckoutStatus.AwaitingPayment)
-                    checkout.Status = (int)StorefrontCheckoutStatus.Expired;
-                await _context.SaveChangesAsync(cancellationToken);
+                checkout.Status = (int)StorefrontCheckoutStatus.Declined;
+                checkout.DeclineCode = "payment_failed";
             }
-            else if (webhook.Type == "checkout.session.async_payment_failed")
+            return null;
+        }
+
+        private async Task<Guid?> ApplyRefundWebhookAsync(StripeRefundSnapshot refund, CancellationToken cancellationToken)
+        {
+            var row = await _context.StorefrontPaymentRefunds.SingleOrDefaultAsync(item => item.StripeRefundId == refund.Id, cancellationToken);
+            if (row is null)
             {
-                if (checkout.Status == (int)StorefrontCheckoutStatus.AwaitingPayment)
-                {
-                    checkout.Status = (int)StorefrontCheckoutStatus.Declined;
-                    checkout.DeclineCode = "payment_failed";
-                }
-                await _context.SaveChangesAsync(cancellationToken);
-            }
-            else
-            {
-                await _context.SaveChangesAsync(cancellationToken);
+                if (Guid.TryParse(refund.CheckoutId, out var checkoutId) &&
+                    await _context.StorefrontCheckout.AnyAsync(item => item.Id == checkoutId, cancellationToken))
+                    throw new InvalidOperationException("Stripe refund update arrived before the refund was recorded.");
+                Log.Logger.Information("Stripe refund [{RefundId}] is not a Limen store refund; recorded and ignored", refund.Id);
+                return null;
             }
 
-            _context.StorefrontStripeWebhookEvents.Add(new StorefrontStripeWebhookEvent
+            var settled = row.Status is "succeeded" or "failed" or "canceled";
+            if (row.Status == refund.Status || (settled && refund.Status is "pending" or "requires_action")) return null;
+            row.Status = refund.Status;
+            row.UpdatedAt = Now;
+            if (refund.Status is "failed" or "canceled")
             {
-                Id = Guid.NewGuid(), StripeEventId = webhook.EventId, StripeCheckoutSessionId = webhook.SessionId,
-                Type = webhook.Type, ProcessedAt = Now, CreatedAt = Now
-            });
-            await _context.SaveChangesAsync(cancellationToken);
+                Log.Logger.Error("Limen refund [{RefundId}] of checkout [{CheckoutId}] for enterprise [{EnterpriseId}] {Status}",
+                    row.StripeRefundId, row.CheckoutId, row.EnterpriseId, refund.Status);
+                await AlertPlatformAsync("Estorno da Limen não concluído",
+                    $"O estorno {row.StripeRefundId} da compra {row.CheckoutId} (loja {row.EnterpriseId}, {row.AmountMinor / 100m:0.00}) " +
+                    $"ficou como {refund.Status} na Stripe. Estorne o valor manualmente.");
+            }
+            return null;
         }
 
         /// <summary>The platform's bell: a paid checkout whose orders still could not be created.</summary>
@@ -457,7 +525,13 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
         {
             Log.Logger.Error("Limen checkout [{CheckoutId}] is paid but the orders of {Stores} failed {Attempts} times",
                 checkout.Id, string.Join(", ", stores), checkout.SettleAttempts);
+            await AlertPlatformAsync("Compra paga sem pedido na Limen",
+                $"A compra {checkout.Id} foi paga, mas o pedido de {string.Join(", ", stores)} falhou {checkout.SettleAttempts} vezes. " +
+                "Verifique o registro de erros e crie o pedido ou estorne o valor da loja.");
+        }
 
+        private async Task AlertPlatformAsync(string title, string body)
+        {
             if (_platformEnterpriseId is not { } platform)
                 return;
 
@@ -472,9 +546,8 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
             {
                 Id = Guid.NewGuid(),
                 EnterpriseId = platform,
-                Title = "Compra paga sem pedido na Limen",
-                Body = $"A compra {checkout.Id} foi paga, mas o pedido de {string.Join(", ", stores)} falhou {checkout.SettleAttempts} vezes. " +
-                       "Verifique o registro de erros e crie o pedido ou estorne o valor da loja.",
+                Title = title,
+                Body = body,
                 Severity = EnumNotificationSeverity.Critical,
                 CreatedByUserId = author.Value,
                 CreatedAt = Now,

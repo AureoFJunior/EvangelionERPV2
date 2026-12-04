@@ -41,4 +41,29 @@ public sealed class StripeCheckoutProviderTests
         Assert.Equal("brl", result.Currency);
         secrets.VerifyAll();
     }
+
+    [Fact]
+    public async Task VerifyWebhook_ReadsARefundUpdate()
+    {
+        const string webhookSecret = "whsec_test-signing-secret";
+        var checkoutId = Guid.NewGuid();
+        var payload = """
+            {"id":"evt_refund","object":"event","api_version":"2020-08-27","type":"charge.refund.updated","request":null,"data":{"object":{"id":"re_123","object":"refund","amount":1360,"currency":"brl","payment_intent":"pi_test_123","status":"failed","metadata":{"checkout_id":"__CHECKOUT_ID__"}}}}
+            """.Replace("__CHECKOUT_ID__", checkoutId.ToString(), StringComparison.Ordinal);
+        var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var signature = Convert.ToHexStringLower(HMACSHA256.HashData(Encoding.UTF8.GetBytes(webhookSecret), Encoding.UTF8.GetBytes($"{timestamp}.{payload}")));
+        var secrets = new Mock<IAmazonSecretsManager>();
+        secrets.Setup(client => client.GetSecretValueAsync(It.IsAny<GetSecretValueRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GetSecretValueResponse { SecretString = webhookSecret });
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Storefront:Checkout:StripeTest:WebhookSecretName"] = "checkout-webhook-refund"
+        }).Build();
+
+        var result = await new StripeCheckoutProvider(new AWSKMSKeyProvider(secrets.Object, configuration), configuration)
+            .VerifyWebhookAsync(payload, $"t={timestamp},v1={signature}", CancellationToken.None);
+
+        Assert.Null(result.SessionId);
+        Assert.Equal(new StripeRefundSnapshot("re_123", "failed", checkoutId.ToString()), result.Refund);
+    }
 }

@@ -4,8 +4,9 @@ using EvangelionERPV2.Shared.Entities;
 namespace EvangelionERPV2.StorefrontModule.Application.Services;
 
 public sealed record StripeCheckoutSessionSnapshot(string Id, string Url, string? ClientSecret, string? PaymentIntentId, string PaymentStatus);
-public sealed record StripeCheckoutWebhookSnapshot(string EventId, string Type, string SessionId, string? PaymentIntentId,
-    string PaymentStatus, long? AmountTotal, string? Currency, string? CheckoutId);
+public sealed record StripeCheckoutWebhookSnapshot(string EventId, string Type, string? SessionId, string? PaymentIntentId,
+    string PaymentStatus, long? AmountTotal, string? Currency, string? CheckoutId, string? Mode = "payment", StripeRefundSnapshot? Refund = null);
+public sealed record StripeRefundSnapshot(string Id, string Status, string? CheckoutId);
 
 public sealed class StripeWebhookSignatureException(string message, Exception? inner = null) : Exception(message, inner);
 
@@ -16,5 +17,5 @@ public interface IStripeCheckoutProvider
     Task<StripeCheckoutSessionSnapshot> CreateSessionAsync(StorefrontCheckout checkout, StorefrontQuoteDTO quote, string siteUrl, string? stripeCustomerId, CancellationToken cancellationToken);
     Task<StripeCheckoutWebhookSnapshot> VerifyWebhookAsync(string payload, string signature, CancellationToken cancellationToken);
     Task<string> CreateTransferAsync(Guid checkoutId, Guid enterpriseId, string destination, string paymentIntentId, long amountMinor, CancellationToken cancellationToken);
-    Task<string> CreateRefundAsync(Guid checkoutId, Guid enterpriseId, string paymentIntentId, long amountMinor, CancellationToken cancellationToken);
+    Task<StripeRefundSnapshot> CreateRefundAsync(Guid checkoutId, Guid enterpriseId, string paymentIntentId, long amountMinor, CancellationToken cancellationToken);
 }

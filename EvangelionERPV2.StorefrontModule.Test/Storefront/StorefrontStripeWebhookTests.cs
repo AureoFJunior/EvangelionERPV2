@@ -1,0 +1,195 @@
+using EvangelionERPV2.Shared.Entities;
+using EvangelionERPV2.Shared.Enums;
+using EvangelionERPV2.StorefrontModule.Application.DTOs;
+using EvangelionERPV2.StorefrontModule.Application.Services;
+using Microsoft.EntityFrameworkCore;
+using Moq;
+
+namespace EvangelionERPV2.StorefrontModule.Test;
+
+/// <summary>Real (non-simulated) Stripe checkouts: the webhook settles, transfers and refunds through a mocked provider.</summary>
+public sealed class StorefrontStripeWebhookTests : IDisposable
+{
+    private readonly StorefrontTestContext _database = new();
+    private readonly Mock<IStripeCheckoutProvider> _stripe = new(MockBehavior.Strict);
+    private readonly Clock _clock = new();
+
+    public void Dispose() => _database.Dispose();
+
+    private sealed class Clock : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => new(2026, 9, 30, 12, 0, 0, TimeSpan.Zero);
+    }
+
+    private StorefrontCheckoutService Service() =>
+        _database.CreateCheckoutService(_clock, simulate: false, stripeCheckout: _stripe.Object, stripeEnabled: true);
+
+    private async Task<(Enterprise Aurora, Enterprise Traco, StorefrontCheckout Checkout)> StripeCheckoutAsync(decimal penStockAtPayment = 5)
+    {
+        var aurora = Build.ListedShop("aurora", "Cerâmica Aurora");
+        var traco = Build.ListedShop("traco", "Papelaria Traço");
+        aurora.StripeConnectedAccountId = "acct_aurora";
+        traco.StripeConnectedAccountId = "acct_traco";
+        var mug = Build.Item(aurora, "Caneca", 79m);
+        var pen = Build.Item(traco, "Lapiseira", 58m);
+        await _database.SeedAsync(aurora, traco, mug, pen);
+        _stripe.Setup(provider => provider.ValidateConnectedAccountsAsync(It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        _stripe.Setup(provider => provider.CreateSessionAsync(It.IsAny<StorefrontCheckout>(), It.IsAny<StorefrontQuoteDTO>(),
+                It.IsAny<string>(), null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StripeCheckoutSessionSnapshot("cs_1", "https://checkout.stripe.com/cs_1", "cs_1_secret", "pi_1", "unpaid"));
+
+        var created = await Service().CreateAsync(new StorefrontCheckoutRequestDTO(
+            [new StorefrontCartLineDTO(mug.Id, 1), new StorefrontCartLineDTO(pen.Id, 2)],
+            new StorefrontCustomerDTO("ana@example.com", "Ana Souza", "52998224725", "11987654321", false),
+            new StorefrontAddressDTO("01310100", "Avenida Paulista", "1000", null, "Bela Vista", "São Paulo", "SP"),
+            StorefrontPaymentMethod.Pix, 235m, null));
+        using var context = _database.CreateContext();
+        if (penStockAtPayment != 5)
+            await context.Product.Where(p => p.Id == pen.Id).ExecuteUpdateAsync(set => set.SetProperty(p => p.StorageQuantity, penStockAtPayment));
+        return (aurora, traco, await context.StorefrontCheckout.AsNoTracking().SingleAsync(c => c.Id == created.Checkout!.Id));
+    }
+
+    private void Delivers(string payload, StripeCheckoutWebhookSnapshot snapshot) =>
+        _stripe.Setup(provider => provider.VerifyWebhookAsync(payload, "sig", It.IsAny<CancellationToken>())).ReturnsAsync(snapshot);
+
+    private static StripeCheckoutWebhookSnapshot Paid(StorefrontCheckout checkout, string eventId = "evt_paid") =>
+        new(eventId, "checkout.session.completed", "cs_1", "pi_1", "paid", 23500, "brl", checkout.Id.ToString());
+
+    private static StripeCheckoutWebhookSnapshot RefundEvent(string eventId, string refundId, string status, string? checkoutId) =>
+        new(eventId, "charge.refund.updated", null, "pi_1", "", 13600, "brl", null, null, new StripeRefundSnapshot(refundId, status, checkoutId));
+
+    private void TransfersSucceed() =>
+        _stripe.Setup(provider => provider.CreateTransferAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), "pi_1",
+                It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Guid _, Guid enterpriseId, string destination, string _, long _, CancellationToken _) => $"tr_{destination}");
+
+    [Fact]
+    public async Task PaidWebhook_TransfersToTheStoreThatShipped_AndKeepsAPendingRefundForTheOutOfStockStore()
+    {
+        var (aurora, traco, checkout) = await StripeCheckoutAsync(penStockAtPayment: 0);
+        TransfersSucceed();
+        _stripe.Setup(provider => provider.CreateRefundAsync(checkout.Id, traco.Id, "pi_1", It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StripeRefundSnapshot("re_traco", "pending", checkout.Id.ToString()));
+        Delivers("paid", Paid(checkout));
+
+        await Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None);
+
+        using var context = _database.CreateContext();
+        Assert.Equal((int)StorefrontCheckoutStatus.Paid, (await context.StorefrontCheckout.SingleAsync()).Status);
+        var transfer = await context.StorefrontPaymentTransfers.SingleAsync();
+        Assert.Equal((aurora.Id, "acct_aurora", "tr_acct_aurora"), (transfer.EnterpriseId, transfer.StripeConnectedAccountId, transfer.StripeTransferId));
+        var refund = await context.StorefrontPaymentRefunds.SingleAsync();
+        Assert.Equal((traco.Id, "re_traco", "pending"), (refund.EnterpriseId, refund.StripeRefundId, refund.Status));
+        Assert.Equal([aurora.Id], await context.Order.Select(o => o.EnterpriseId!.Value).ToListAsync());
+    }
+
+    [Fact]
+    public async Task DuplicateDelivery_IsAcknowledgedWithoutSettlingTwice()
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync();
+        TransfersSucceed();
+        Delivers("paid", Paid(checkout));
+
+        await Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None);
+        await Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None);
+
+        using var context = _database.CreateContext();
+        Assert.Single(await context.StorefrontStripeWebhookEvents.ToListAsync());
+        Assert.Equal(2, await context.Order.CountAsync());
+        Assert.Equal(1, (await context.StorefrontCheckout.SingleAsync()).SettleAttempts);
+        _stripe.Verify(provider => provider.CreateTransferAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<long>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task ASettlementThatThrows_LeavesTheEventUnrecorded_SoStripesRedeliveryFinishesIt()
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync();
+        _stripe.SetupSequence(provider => provider.CreateTransferAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), "pi_1",
+                It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Stripe unavailable"))
+            .ReturnsAsync("tr_1")
+            .ReturnsAsync("tr_2");
+        Delivers("paid", Paid(checkout));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None));
+        using (var context = _database.CreateContext())
+        {
+            Assert.Empty(await context.StorefrontStripeWebhookEvents.ToListAsync());
+            Assert.Equal((int)StorefrontCheckoutStatus.Settling, (await context.StorefrontCheckout.SingleAsync()).Status);
+        }
+
+        await Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None);
+
+        using var check = _database.CreateContext();
+        Assert.Equal((int)StorefrontCheckoutStatus.Paid, (await check.StorefrontCheckout.SingleAsync()).Status);
+        Assert.Equal(2, await check.StorefrontPaymentTransfers.CountAsync());
+        Assert.Equal(2, await check.Order.CountAsync());
+    }
+
+    [Fact]
+    public async Task RefundWebhook_RecordsAFailedRefundAndAlertsThePlatform()
+    {
+        var (_, traco, checkout) = await StripeCheckoutAsync();
+        await _database.SeedAsync(
+            new User
+            {
+                Id = Guid.NewGuid(), FirstName = "Limen", LastName = "Storefront", UserName = "limen", Password = "x", Email = "s@limen.local",
+                ProfilePicture = "", PhoneNumber = "", IsServiceAccount = true, EnterpriseId = StorefrontTestContext.PlatformEnterpriseId, IsActive = true
+            },
+            new StorefrontPaymentRefund
+            {
+                Id = Guid.NewGuid(), CheckoutId = checkout.Id, EnterpriseId = traco.Id, StripeRefundId = "re_traco", Status = "pending", AmountMinor = 13600
+            });
+        Delivers("failed", RefundEvent("evt_refund_failed", "re_traco", "failed", checkout.Id.ToString()));
+        Delivers("late-pending", RefundEvent("evt_refund_pending", "re_traco", "pending", checkout.Id.ToString()));
+
+        await Service().HandleStripeWebhookAsync("failed", "sig", CancellationToken.None);
+        await Service().HandleStripeWebhookAsync("late-pending", "sig", CancellationToken.None);
+
+        using var context = _database.CreateContext();
+        Assert.Equal("failed", (await context.StorefrontPaymentRefunds.SingleAsync()).Status);
+        var alert = await context.Notification.SingleAsync();
+        Assert.Equal(EnumNotificationSeverity.Critical, alert.Severity);
+        Assert.Contains("re_traco", alert.Body);
+    }
+
+    [Fact]
+    public async Task RefundWebhook_ForAKnownCheckoutBeforeTheRefundIsRecorded_FailsSoStripeRetries_AndAForeignRefundIsIgnored()
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync();
+        Delivers("early", RefundEvent("evt_refund_early", "re_unknown", "succeeded", checkout.Id.ToString()));
+        Delivers("foreign", RefundEvent("evt_refund_foreign", "re_dashboard", "succeeded", null));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Service().HandleStripeWebhookAsync("early", "sig", CancellationToken.None));
+        await Service().HandleStripeWebhookAsync("foreign", "sig", CancellationToken.None);
+
+        using var context = _database.CreateContext();
+        Assert.Equal(["evt_refund_foreign"], await context.StorefrontStripeWebhookEvents.Select(e => e.StripeEventId).ToListAsync());
+    }
+
+    public static TheoryData<string?, string?, string?> UnknownSessions => new()
+    {
+        { "cs_1", "subscription", "checkout" },
+        { "cs_1", "payment", null },
+        { "cs_never_created", "payment", "checkout" },
+        { null, null, null }
+    };
+
+    [Theory]
+    [MemberData(nameof(UnknownSessions))]
+    public async Task ACheckoutSessionThisErpDoesNotOwn_IsRecordedAndIgnored(string? sessionId, string? mode, string? checkoutId)
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync();
+        Delivers("other", new StripeCheckoutWebhookSnapshot("evt_other", "checkout.session.completed", sessionId, "pi_other", "paid", 23500, "brl",
+            checkoutId is null ? null : checkout.Id.ToString(), mode));
+
+        await Service().HandleStripeWebhookAsync("other", "sig", CancellationToken.None);
+
+        using var context = _database.CreateContext();
+        Assert.Single(await context.StorefrontStripeWebhookEvents.ToListAsync());
+        Assert.Equal((int)StorefrontCheckoutStatus.AwaitingPayment, (await context.StorefrontCheckout.SingleAsync()).Status);
+        Assert.Empty(await context.Order.ToListAsync());
+    }
+}

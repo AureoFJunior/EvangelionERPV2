@@ -4248,6 +4248,11 @@ namespace EvangelionERPV2.Shared.Migrations
                     b.Property<bool?>("IsActive")
                         .HasColumnType("bit");
 
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
                     b.Property<string>("StripeRefundId")
                         .IsRequired()
                         .HasMaxLength(255)

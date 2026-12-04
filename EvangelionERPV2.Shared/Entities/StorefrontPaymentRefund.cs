@@ -12,4 +12,5 @@ public sealed class StorefrontPaymentRefund : BaseEntity
     public Guid EnterpriseId { get; set; }
     [MaxLength(255)] public string StripeRefundId { get; set; } = string.Empty;
     public long AmountMinor { get; set; }
+    [MaxLength(40)] public string Status { get; set; } = "succeeded";
 }

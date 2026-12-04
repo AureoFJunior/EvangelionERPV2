@@ -73,12 +73,13 @@ public sealed class StripeCheckoutProvider(AWSKMSKeyProvider secrets, IConfigura
         Event stripeEvent;
         try { stripeEvent = EventUtility.ConstructEvent(payload, signature, webhookSecret, throwOnApiVersionMismatch: false); }
         catch (StripeException exception) { throw new StripeWebhookSignatureException("Stripe webhook signature is invalid.", exception); }
+        if (stripeEvent.Data.Object is Refund refund)
+            return new StripeCheckoutWebhookSnapshot(stripeEvent.Id, stripeEvent.Type, null, refund.PaymentIntentId, "", refund.Amount,
+                refund.Currency, null, null, new StripeRefundSnapshot(refund.Id, refund.Status ?? "", CheckoutIdOf(refund.Metadata)));
         if (stripeEvent.Data.Object is not Session session || string.IsNullOrWhiteSpace(session.Id))
-            throw new InvalidOperationException("Stripe webhook did not contain a Checkout Session.");
-        string? checkoutId = null;
-        if (session.Metadata is not null) session.Metadata.TryGetValue("checkout_id", out checkoutId);
+            return new StripeCheckoutWebhookSnapshot(stripeEvent.Id, stripeEvent.Type, null, null, "", null, null, null, null);
         return new StripeCheckoutWebhookSnapshot(stripeEvent.Id, stripeEvent.Type, session.Id, session.PaymentIntentId,
-            session.PaymentStatus ?? "unpaid", session.AmountTotal, session.Currency, checkoutId);
+            session.PaymentStatus ?? "unpaid", session.AmountTotal, session.Currency, CheckoutIdOf(session.Metadata), session.Mode);
     }
 
     public async Task<string> CreateTransferAsync(Guid checkoutId, Guid enterpriseId, string destination,
@@ -104,7 +105,7 @@ public sealed class StripeCheckoutProvider(AWSKMSKeyProvider secrets, IConfigura
         return transfer.Id;
     }
 
-    public async Task<string> CreateRefundAsync(Guid checkoutId, Guid enterpriseId, string paymentIntentId,
+    public async Task<StripeRefundSnapshot> CreateRefundAsync(Guid checkoutId, Guid enterpriseId, string paymentIntentId,
         long amountMinor, CancellationToken cancellationToken)
     {
         if (amountMinor <= 0) throw new ArgumentOutOfRangeException(nameof(amountMinor));
@@ -118,9 +119,9 @@ public sealed class StripeCheckoutProvider(AWSKMSKeyProvider secrets, IConfigura
                 ["enterprise_id"] = enterpriseId.ToString()
             }
         }, new RequestOptions { IdempotencyKey = $"limen-store-refund:{checkoutId:N}:{enterpriseId:N}" }, cancellationToken);
-        if (!string.Equals(refund.Status, "succeeded", StringComparison.Ordinal))
-            throw new InvalidOperationException("Stripe has not confirmed the store's refund yet.");
-        return refund.Id;
+        if (refund.Status is not ("succeeded" or "pending" or "requires_action"))
+            throw new InvalidOperationException($"Stripe refused the store's refund ({refund.Status}).");
+        return new StripeRefundSnapshot(refund.Id, refund.Status, checkoutId.ToString());
     }
 
     private async Task<StripeClient> CreateClientAsync(CancellationToken cancellationToken)
@@ -142,6 +143,9 @@ public sealed class StripeCheckoutProvider(AWSKMSKeyProvider secrets, IConfigura
             throw new InvalidOperationException("Stripe Checkout requires a test-mode API key.");
         return new StripeClient(key);
     }
+
+    private static string? CheckoutIdOf(Dictionary<string, string>? metadata) =>
+        metadata is not null && metadata.TryGetValue("checkout_id", out var checkoutId) ? checkoutId : null;
 
     internal static long ToMinor(decimal amount) => checked((long)Math.Round(amount * 100m, 0, MidpointRounding.AwayFromZero));
     private static string TransferGroup(Guid checkoutId) => $"limen-{checkoutId:N}";
