@@ -86,11 +86,11 @@ setup rollback
 deploy fffffff ""
 r=bad
 if [[ $rc -eq 1 ]] && grep -qx "WEB_IMAGE=$REPOSITORY:sha-aaaaaaa" "$APP_DIR/.env" &&
-   grep -qx "WORKER_NOTIFICATION_IMAGE=" "$APP_DIR/.env" &&
+   grep -qx "WORKER_NOTIFICATION_IMAGE=$REPOSITORY:worker-notification-sha-fffffff" "$APP_DIR/.env" &&
    [[ "$(readlink "$APP_DIR/current")" == "$APP_DIR/releases/aaaaaaa" ]] &&
    tail -n 1 "$STUB_LOG" | grep -q "^up WEB_IMAGE= .*-f $APP_DIR/releases/aaaaaaa/docker-compose.yml" &&
    [[ -d "$APP_DIR/releases/fffffff" ]]; then r=ok; fi
-check "health timeout restores the previous images and current, restarts it, and fails" "$r"
+check "health timeout restores the previous images (never an empty one) and current, restarts it, and fails" "$r"
 
 setup degraded
 deploy fffffff Degraded
