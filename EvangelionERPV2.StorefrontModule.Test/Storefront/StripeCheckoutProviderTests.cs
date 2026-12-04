@@ -6,6 +6,7 @@ using EvangelionERPV2.Shared.Utils;
 using EvangelionERPV2.StorefrontModule.Application.Services;
 using Microsoft.Extensions.Configuration;
 using Moq;
+using Stripe;
 
 namespace EvangelionERPV2.StorefrontModule.Test;
 
@@ -65,5 +66,102 @@ public sealed class StripeCheckoutProviderTests
 
         Assert.Null(result.SessionId);
         Assert.Equal(new StripeRefundSnapshot("re_123", "failed", checkoutId.ToString()), result.Refund);
+    }
+
+    private static StripeCheckoutProvider ProviderWith(IStripeClient client)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Storefront:Checkout:StripeTest:Currency"] = "brl"
+        }).Build();
+        return new StripeCheckoutProvider(new AWSKMSKeyProvider(Mock.Of<IAmazonSecretsManager>(), configuration), configuration, client);
+    }
+
+    private static void Returns<T>(Mock<IStripeClient> client, HttpMethod method, string path, T result) where T : IStripeEntity =>
+        client.Setup(c => c.RequestAsync<T>(method, path, It.IsAny<BaseOptions>(), It.IsAny<RequestOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(result);
+
+    private static Dictionary<string, string> StoreMetadata(Guid checkoutId, Guid enterpriseId) =>
+        new() { ["checkout_id"] = checkoutId.ToString(), ["enterprise_id"] = enterpriseId.ToString() };
+
+    [Fact]
+    public async Task CreateTransfer_AdoptsATransferStripeAlreadyHas_InsteadOfCreatingASecondOne()
+    {
+        var (checkoutId, enterpriseId) = (Guid.NewGuid(), Guid.NewGuid());
+        var client = new Mock<IStripeClient>(MockBehavior.Strict);
+        TransferListOptions? listed = null;
+        client.Setup(c => c.RequestAsync<StripeList<Transfer>>(HttpMethod.Get, "/v1/transfers", It.IsAny<BaseOptions>(), It.IsAny<RequestOptions>(),
+                It.IsAny<CancellationToken>()))
+            .Callback((HttpMethod _, string _, BaseOptions options, RequestOptions _, CancellationToken _) => listed = (TransferListOptions)options)
+            .ReturnsAsync(new StripeList<Transfer> { Data =
+            [
+                new Transfer { Id = "tr_other_store", Metadata = StoreMetadata(checkoutId, Guid.NewGuid()) },
+                new Transfer { Id = "tr_existing", Metadata = StoreMetadata(checkoutId, enterpriseId) }
+            ] });
+
+        var id = await ProviderWith(client.Object).CreateTransferAsync(checkoutId, enterpriseId, "acct_store", "pi_1", 9479, CancellationToken.None);
+
+        Assert.Equal("tr_existing", id);
+        Assert.Equal(($"limen-{checkoutId:N}", "acct_store"), (listed!.TransferGroup, listed.Destination));
+        client.Verify(c => c.RequestAsync<Transfer>(HttpMethod.Post, It.IsAny<string>(), It.IsAny<BaseOptions>(), It.IsAny<RequestOptions>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task CreateTransfer_CreatesWithGroupAndMetadata_WhenStripeHasNone()
+    {
+        var (checkoutId, enterpriseId) = (Guid.NewGuid(), Guid.NewGuid());
+        var client = new Mock<IStripeClient>(MockBehavior.Strict);
+        Returns(client, HttpMethod.Get, "/v1/transfers", new StripeList<Transfer> { Data = [] });
+        Returns(client, HttpMethod.Get, "/v1/payment_intents/pi_1", new PaymentIntent { Id = "pi_1", LatestChargeId = "ch_1" });
+        TransferCreateOptions? created = null;
+        client.Setup(c => c.RequestAsync<Transfer>(HttpMethod.Post, "/v1/transfers", It.IsAny<BaseOptions>(), It.IsAny<RequestOptions>(),
+                It.IsAny<CancellationToken>()))
+            .Callback((HttpMethod _, string _, BaseOptions options, RequestOptions _, CancellationToken _) => created = (TransferCreateOptions)options)
+            .ReturnsAsync(new Transfer { Id = "tr_new" });
+
+        var id = await ProviderWith(client.Object).CreateTransferAsync(checkoutId, enterpriseId, "acct_store", "pi_1", 9479, CancellationToken.None);
+
+        Assert.Equal("tr_new", id);
+        Assert.Equal($"limen-{checkoutId:N}", created!.TransferGroup);
+        Assert.Equal(StoreMetadata(checkoutId, enterpriseId), created.Metadata);
+    }
+
+    [Fact]
+    public async Task CreateRefund_AdoptsALiveRefundStripeAlreadyHas_ButNotAFailedOne()
+    {
+        var (checkoutId, enterpriseId) = (Guid.NewGuid(), Guid.NewGuid());
+        var client = new Mock<IStripeClient>(MockBehavior.Strict);
+        Returns(client, HttpMethod.Get, "/v1/refunds", new StripeList<Refund> { Data =
+        [
+            new Refund { Id = "re_failed", Status = "failed", Metadata = StoreMetadata(checkoutId, enterpriseId) },
+            new Refund { Id = "re_existing", Status = "pending", Metadata = StoreMetadata(checkoutId, enterpriseId) }
+        ] });
+
+        var refund = await ProviderWith(client.Object).CreateRefundAsync(checkoutId, enterpriseId, "pi_1", 13600, CancellationToken.None);
+
+        Assert.Equal(new StripeRefundSnapshot("re_existing", "pending", checkoutId.ToString()), refund);
+        client.Verify(c => c.RequestAsync<Refund>(HttpMethod.Post, It.IsAny<string>(), It.IsAny<BaseOptions>(), It.IsAny<RequestOptions>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task CreateRefund_CreatesWithEnterpriseMetadata_WhenOnlyAFailedRefundExists()
+    {
+        var (checkoutId, enterpriseId) = (Guid.NewGuid(), Guid.NewGuid());
+        var client = new Mock<IStripeClient>(MockBehavior.Strict);
+        Returns(client, HttpMethod.Get, "/v1/refunds", new StripeList<Refund> { Data =
+            [new Refund { Id = "re_failed", Status = "failed", Metadata = StoreMetadata(checkoutId, enterpriseId) }] });
+        RefundCreateOptions? created = null;
+        client.Setup(c => c.RequestAsync<Refund>(HttpMethod.Post, "/v1/refunds", It.IsAny<BaseOptions>(), It.IsAny<RequestOptions>(),
+                It.IsAny<CancellationToken>()))
+            .Callback((HttpMethod _, string _, BaseOptions options, RequestOptions _, CancellationToken _) => created = (RefundCreateOptions)options)
+            .ReturnsAsync(new Refund { Id = "re_new", Status = "succeeded" });
+
+        var refund = await ProviderWith(client.Object).CreateRefundAsync(checkoutId, enterpriseId, "pi_1", 13600, CancellationToken.None);
+
+        Assert.Equal("re_new", refund.Id);
+        Assert.Equal("pi_1", created!.PaymentIntent);
+        Assert.Equal(StoreMetadata(checkoutId, enterpriseId), created.Metadata);
     }
 }

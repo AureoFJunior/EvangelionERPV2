@@ -7,7 +7,8 @@ using Stripe.Checkout;
 
 namespace EvangelionERPV2.StorefrontModule.Application.Services;
 
-public sealed class StripeCheckoutProvider(AWSKMSKeyProvider secrets, IConfiguration configuration) : IStripeCheckoutProvider
+public sealed class StripeCheckoutProvider(AWSKMSKeyProvider secrets, IConfiguration configuration, IStripeClient? stripeClient = null)
+    : IStripeCheckoutProvider
 {
     public async Task ValidateConnectedAccountsAsync(IReadOnlyList<string> accountIds, CancellationToken cancellationToken)
     {
@@ -99,9 +100,16 @@ public sealed class StripeCheckoutProvider(AWSKMSKeyProvider secrets, IConfigura
     {
         if (amountMinor <= 0) throw new ArgumentOutOfRangeException(nameof(amountMinor));
         var client = await CreateStoredCheckoutClientAsync(cancellationToken);
+        var transfers = new TransferService(client);
+        var existing = await transfers.ListAsync(new TransferListOptions
+        {
+            TransferGroup = TransferGroup(checkoutId), Destination = destination, Limit = 100
+        }, cancellationToken: cancellationToken);
+        if (existing.Data.FirstOrDefault(transfer => IsStoreRow(transfer.Metadata, checkoutId, enterpriseId)) is { } adopted)
+            return adopted.Id;
         var intent = await new PaymentIntentService(client).GetAsync(paymentIntentId, cancellationToken: cancellationToken);
         if (string.IsNullOrWhiteSpace(intent.LatestChargeId)) throw new InvalidOperationException("Paid Stripe checkout has no charge to transfer.");
-        var transfer = await new TransferService(client).CreateAsync(new TransferCreateOptions
+        var transfer = await transfers.CreateAsync(new TransferCreateOptions
         {
             Amount = amountMinor,
             Currency = configuration["Storefront:Checkout:StripeTest:Currency"] ?? "brl",
@@ -121,7 +129,12 @@ public sealed class StripeCheckoutProvider(AWSKMSKeyProvider secrets, IConfigura
         long amountMinor, CancellationToken cancellationToken)
     {
         if (amountMinor <= 0) throw new ArgumentOutOfRangeException(nameof(amountMinor));
-        var refund = await new RefundService(await CreateStoredCheckoutClientAsync(cancellationToken)).CreateAsync(new RefundCreateOptions
+        var refunds = new RefundService(await CreateStoredCheckoutClientAsync(cancellationToken));
+        var existing = await refunds.ListAsync(new RefundListOptions { PaymentIntent = paymentIntentId, Limit = 100 }, cancellationToken: cancellationToken);
+        if (existing.Data.FirstOrDefault(item => item.Status is not ("failed" or "canceled") && IsStoreRow(item.Metadata, checkoutId, enterpriseId))
+            is { } adopted)
+            return new StripeRefundSnapshot(adopted.Id, adopted.Status, checkoutId.ToString());
+        var refund = await refunds.CreateAsync(new RefundCreateOptions
         {
             PaymentIntent = paymentIntentId,
             Amount = amountMinor,
@@ -136,7 +149,12 @@ public sealed class StripeCheckoutProvider(AWSKMSKeyProvider secrets, IConfigura
         return new StripeRefundSnapshot(refund.Id, refund.Status, checkoutId.ToString());
     }
 
-    private async Task<StripeClient> CreateClientAsync(CancellationToken cancellationToken)
+    private static bool IsStoreRow(Dictionary<string, string>? metadata, Guid checkoutId, Guid enterpriseId) =>
+        metadata is not null &&
+        metadata.TryGetValue("checkout_id", out var checkout) && checkout == checkoutId.ToString() &&
+        metadata.TryGetValue("enterprise_id", out var enterprise) && enterprise == enterpriseId.ToString();
+
+    private async Task<IStripeClient> CreateClientAsync(CancellationToken cancellationToken)
     {
         if (!bool.TryParse(configuration["Storefront:Checkout:StripeTest:Enabled"], out var enabled) || !enabled)
             throw new InvalidOperationException("Stripe Checkout is disabled.");
@@ -144,10 +162,11 @@ public sealed class StripeCheckoutProvider(AWSKMSKeyProvider secrets, IConfigura
     }
 
     // Settling a previously created test checkout must remain possible after new sessions are disabled.
-    private Task<StripeClient> CreateStoredCheckoutClientAsync(CancellationToken cancellationToken) => CreateTestClientAsync(cancellationToken);
+    private Task<IStripeClient> CreateStoredCheckoutClientAsync(CancellationToken cancellationToken) => CreateTestClientAsync(cancellationToken);
 
-    private async Task<StripeClient> CreateTestClientAsync(CancellationToken cancellationToken)
+    private async Task<IStripeClient> CreateTestClientAsync(CancellationToken cancellationToken)
     {
+        if (stripeClient is not null) return stripeClient;
         var secretName = configuration["Storefront:Checkout:StripeTest:SecretKeyName"];
         if (string.IsNullOrWhiteSpace(secretName)) throw new InvalidOperationException("Stripe Checkout credentials are unavailable.");
         var key = await secrets.GetKMSKeyAsync(secretName, cancellationToken);
