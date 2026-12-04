@@ -16,6 +16,7 @@ public interface IStripeCheckoutProvider
 
     Task<StripeCheckoutSessionSnapshot> CreateSessionAsync(StorefrontCheckout checkout, StorefrontQuoteDTO quote, string siteUrl, string? stripeCustomerId, CancellationToken cancellationToken);
     Task<StripeCheckoutWebhookSnapshot> VerifyWebhookAsync(string payload, string signature, CancellationToken cancellationToken);
+    Task<long> GetChargeFeeAsync(string paymentIntentId, CancellationToken cancellationToken);
     Task<string> CreateTransferAsync(Guid checkoutId, Guid enterpriseId, string destination, string paymentIntentId, long amountMinor, CancellationToken cancellationToken);
     Task<StripeRefundSnapshot> CreateRefundAsync(Guid checkoutId, Guid enterpriseId, string paymentIntentId, long amountMinor, CancellationToken cancellationToken);
 }

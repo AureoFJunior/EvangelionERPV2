@@ -341,7 +341,7 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                     continue;
 
                 if (!checkout.Simulated)
-                    await EnsureStorePaymentAsync(checkout, stores[index], outcome);
+                    await EnsureStorePaymentAsync(checkout, stores, index, outcome);
 
                 outcomes.Add(outcome);
                 await SaveCheckoutAsync(id, row => row.OutcomesJson = JsonSerializer.Serialize(outcomes));
@@ -362,19 +362,43 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
             return settled;
         }
 
-        private async Task EnsureStorePaymentAsync(StorefrontCheckout checkout, StorefrontQuoteStoreDTO store, StorefrontOutcomeDTO outcome)
+        /// <summary>
+        /// Splits <paramref name="totalMinor"/> by <paramref name="weights"/> in cents: each part is floored and the last
+        /// takes the remainder, so the parts always add up to the total.
+        /// </summary>
+        public static long[] AllocateMinor(long totalMinor, IReadOnlyList<long> weights)
         {
-            if (_stripeCheckout is null || string.IsNullOrWhiteSpace(checkout.StripePaymentIntentId) || store.EnterpriseId is not { } enterpriseId)
+            var weightSum = weights.Sum();
+            if (totalMinor < 0 || weights.Count == 0 || weights.Any(weight => weight < 0) || weightSum <= 0)
+                throw new ArgumentException("An allocation needs a non-negative total and positive weights.");
+            var parts = new long[weights.Count];
+            for (var index = 0; index < parts.Length - 1; index++)
+                parts[index] = (long)((Int128)totalMinor * weights[index] / weightSum);
+            parts[^1] = totalMinor - parts[..^1].Sum();
+            if (parts.Sum() != totalMinor || parts[^1] < 0)
+                throw new InvalidOperationException("Store allocation did not add up to the charge.");
+            return parts;
+        }
+
+        /// <summary>
+        /// Each store gets its (Subtotal + Shipping) share of what the shopper paid, installment interest included,
+        /// and bears the same share of the Stripe fee on transfer. A refund returns the whole share.
+        /// </summary>
+        private async Task EnsureStorePaymentAsync(StorefrontCheckout checkout, IReadOnlyList<StorefrontQuoteStoreDTO> stores, int index,
+            StorefrontOutcomeDTO outcome)
+        {
+            if (_stripeCheckout is null || string.IsNullOrWhiteSpace(checkout.StripePaymentIntentId) || stores[index].EnterpriseId is not { } enterpriseId)
                 throw new InvalidOperationException("Verified Stripe payment or store identity is missing.");
-            var amountMinor = StripeCheckoutProvider.ToMinor(store.Subtotal + store.Shipping);
+            var weights = stores.Select(store => StripeCheckoutProvider.ToMinor(store.Subtotal + store.Shipping)).ToList();
+            var share = AllocateMinor(StripeCheckoutProvider.ToMinor(checkout.TotalWithInterest ?? checkout.TotalValue), weights)[index];
             if (outcome.Outcome == StorefrontOutcomeKind.RefundedOutOfStock)
             {
                 if (await _context.StorefrontPaymentRefunds.AnyAsync(row => row.CheckoutId == checkout.Id && row.EnterpriseId == enterpriseId)) return;
-                var refund = await _stripeCheckout.CreateRefundAsync(checkout.Id, enterpriseId, checkout.StripePaymentIntentId, amountMinor, CancellationToken.None);
+                var refund = await _stripeCheckout.CreateRefundAsync(checkout.Id, enterpriseId, checkout.StripePaymentIntentId, share, CancellationToken.None);
                 await AddOnceAsync(_context.StorefrontPaymentRefunds, new StorefrontPaymentRefund
                 {
                     Id = Guid.NewGuid(), CheckoutId = checkout.Id, EnterpriseId = enterpriseId,
-                    StripeRefundId = refund.Id, Status = refund.Status, AmountMinor = amountMinor, CreatedAt = Now
+                    StripeRefundId = refund.Id, Status = refund.Status, AmountMinor = share, CreatedAt = Now
                 }, row => row.CheckoutId == checkout.Id && row.EnterpriseId == enterpriseId);
                 return;
             }
@@ -385,6 +409,8 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                 .Select(row => row.StripeConnectedAccountId)
                 .SingleOrDefaultAsync();
             if (string.IsNullOrWhiteSpace(destination)) throw new InvalidOperationException("Store has no connected Stripe account for transfer.");
+            var fee = await _stripeCheckout.GetChargeFeeAsync(checkout.StripePaymentIntentId, CancellationToken.None);
+            var amountMinor = share - AllocateMinor(fee, weights)[index];
             var transferId = await _stripeCheckout.CreateTransferAsync(checkout.Id, enterpriseId, destination,
                 checkout.StripePaymentIntentId, amountMinor, CancellationToken.None);
             await AddOnceAsync(_context.StorefrontPaymentTransfers, new StorefrontPaymentTransfer

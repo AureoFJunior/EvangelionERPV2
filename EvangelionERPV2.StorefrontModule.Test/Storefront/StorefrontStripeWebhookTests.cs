@@ -24,7 +24,8 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
     private StorefrontCheckoutService Service() =>
         _database.CreateCheckoutService(_clock, simulate: false, stripeCheckout: _stripe.Object, stripeEnabled: true);
 
-    private async Task<(Enterprise Aurora, Enterprise Traco, StorefrontCheckout Checkout)> StripeCheckoutAsync(decimal penStockAtPayment = 5)
+    private async Task<(Enterprise Aurora, Enterprise Traco, StorefrontCheckout Checkout)> StripeCheckoutAsync(decimal penStockAtPayment = 5,
+        StorefrontPaymentMethod method = StorefrontPaymentMethod.Pix, int installments = 1)
     {
         var aurora = Build.ListedShop("aurora", "Cerâmica Aurora");
         var traco = Build.ListedShop("traco", "Papelaria Traço");
@@ -43,7 +44,7 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
             [new StorefrontCartLineDTO(mug.Id, 1), new StorefrontCartLineDTO(pen.Id, 2)],
             new StorefrontCustomerDTO("ana@example.com", "Ana Souza", "52998224725", "11987654321", false),
             new StorefrontAddressDTO("01310100", "Avenida Paulista", "1000", null, "Bela Vista", "São Paulo", "SP"),
-            StorefrontPaymentMethod.Pix, 235m, null));
+            method, 235m, null, installments));
         using var context = _database.CreateContext();
         if (penStockAtPayment != 5)
             await context.Product.Where(p => p.Id == pen.Id).ExecuteUpdateAsync(set => set.SetProperty(p => p.StorageQuantity, penStockAtPayment));
@@ -54,22 +55,26 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
         _stripe.Setup(provider => provider.VerifyWebhookAsync(payload, "sig", It.IsAny<CancellationToken>())).ReturnsAsync(snapshot);
 
     private static StripeCheckoutWebhookSnapshot Paid(StorefrontCheckout checkout, string eventId = "evt_paid") =>
-        new(eventId, "checkout.session.completed", "cs_1", "pi_1", "paid", 23500, "brl", checkout.Id.ToString());
+        new(eventId, "checkout.session.completed", "cs_1", "pi_1", "paid",
+            StripeCheckoutProvider.ToMinor(checkout.TotalWithInterest ?? checkout.TotalValue), "brl", checkout.Id.ToString());
 
     private static StripeCheckoutWebhookSnapshot RefundEvent(string eventId, string refundId, string status, string? checkoutId) =>
         new(eventId, "charge.refund.updated", null, "pi_1", "", 13600, "brl", null, null, new StripeRefundSnapshot(refundId, status, checkoutId));
 
-    private void TransfersSucceed() =>
+    private void TransfersSucceed(long feeMinor = 1000)
+    {
+        _stripe.Setup(provider => provider.GetChargeFeeAsync("pi_1", It.IsAny<CancellationToken>())).ReturnsAsync(feeMinor);
         _stripe.Setup(provider => provider.CreateTransferAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), "pi_1",
                 It.IsAny<long>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((Guid _, Guid enterpriseId, string destination, string _, long _, CancellationToken _) => $"tr_{destination}");
+            .ReturnsAsync((Guid _, Guid _, string destination, string _, long _, CancellationToken _) => $"tr_{destination}");
+    }
 
     [Fact]
     public async Task PaidWebhook_TransfersToTheStoreThatShipped_AndKeepsAPendingRefundForTheOutOfStockStore()
     {
         var (aurora, traco, checkout) = await StripeCheckoutAsync(penStockAtPayment: 0);
         TransfersSucceed();
-        _stripe.Setup(provider => provider.CreateRefundAsync(checkout.Id, traco.Id, "pi_1", It.IsAny<long>(), It.IsAny<CancellationToken>()))
+        _stripe.Setup(provider => provider.CreateRefundAsync(checkout.Id, traco.Id, "pi_1", 13600, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new StripeRefundSnapshot("re_traco", "pending", checkout.Id.ToString()));
         Delivers("paid", Paid(checkout));
 
@@ -78,9 +83,10 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
         using var context = _database.CreateContext();
         Assert.Equal((int)StorefrontCheckoutStatus.Paid, (await context.StorefrontCheckout.SingleAsync()).Status);
         var transfer = await context.StorefrontPaymentTransfers.SingleAsync();
-        Assert.Equal((aurora.Id, "acct_aurora", "tr_acct_aurora"), (transfer.EnterpriseId, transfer.StripeConnectedAccountId, transfer.StripeTransferId));
+        Assert.Equal((aurora.Id, "acct_aurora", "tr_acct_aurora", 9900L - 421), (transfer.EnterpriseId, transfer.StripeConnectedAccountId,
+            transfer.StripeTransferId, transfer.AmountMinor));
         var refund = await context.StorefrontPaymentRefunds.SingleAsync();
-        Assert.Equal((traco.Id, "re_traco", "pending"), (refund.EnterpriseId, refund.StripeRefundId, refund.Status));
+        Assert.Equal((traco.Id, "re_traco", "pending", 13600L), (refund.EnterpriseId, refund.StripeRefundId, refund.Status, refund.AmountMinor));
         Assert.Equal([aurora.Id], await context.Order.Select(o => o.EnterpriseId!.Value).ToListAsync());
     }
 
@@ -106,6 +112,7 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
     public async Task ASettlementThatThrows_LeavesTheEventUnrecorded_SoStripesRedeliveryFinishesIt()
     {
         var (_, _, checkout) = await StripeCheckoutAsync();
+        _stripe.Setup(provider => provider.GetChargeFeeAsync("pi_1", It.IsAny<CancellationToken>())).ReturnsAsync(1000);
         _stripe.SetupSequence(provider => provider.CreateTransferAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), "pi_1",
                 It.IsAny<long>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("Stripe unavailable"))
@@ -191,5 +198,56 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
         Assert.Single(await context.StorefrontStripeWebhookEvents.ToListAsync());
         Assert.Equal((int)StorefrontCheckoutStatus.AwaitingPayment, (await context.StorefrontCheckout.SingleAsync()).Status);
         Assert.Empty(await context.Order.ToListAsync());
+    }
+
+    [Fact]
+    public async Task EachStoreIsPaidItsShareOfTheCharge_LessItsShareOfTheStripeFee()
+    {
+        var (aurora, traco, checkout) = await StripeCheckoutAsync();
+        TransfersSucceed(feeMinor: 1000);
+        Delivers("paid", Paid(checkout));
+
+        await Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None);
+
+        _stripe.Verify(provider => provider.CreateTransferAsync(checkout.Id, aurora.Id, "acct_aurora", "pi_1", 9900 - 421, It.IsAny<CancellationToken>()));
+        _stripe.Verify(provider => provider.CreateTransferAsync(checkout.Id, traco.Id, "acct_traco", "pi_1", 13600 - 579, It.IsAny<CancellationToken>()));
+    }
+
+    [Fact]
+    public async Task InstallmentInterestIsSplitAcrossStores_AndAnOutOfStockRefundReturnsTheStoresInterestToo()
+    {
+        var (aurora, traco, checkout) = await StripeCheckoutAsync(penStockAtPayment: 0, method: StorefrontPaymentMethod.Card, installments: 3);
+        var charged = StripeCheckoutProvider.ToMinor(checkout.TotalWithInterest!.Value);
+        Assert.True(charged > 23500);
+        var auroraShare = charged * 9900 / 23500;
+        var tracoShare = charged - auroraShare;
+        TransfersSucceed(feeMinor: 0);
+        _stripe.Setup(provider => provider.CreateRefundAsync(checkout.Id, traco.Id, "pi_1", tracoShare, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StripeRefundSnapshot("re_traco", "succeeded", checkout.Id.ToString()));
+        Delivers("paid", Paid(checkout));
+
+        await Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None);
+
+        using var context = _database.CreateContext();
+        var transfer = await context.StorefrontPaymentTransfers.SingleAsync();
+        var refund = await context.StorefrontPaymentRefunds.SingleAsync();
+        Assert.Equal((aurora.Id, auroraShare), (transfer.EnterpriseId, transfer.AmountMinor));
+        Assert.Equal((traco.Id, tracoShare), (refund.EnterpriseId, refund.AmountMinor));
+        Assert.True(refund.AmountMinor > 13600);
+        Assert.Equal(charged, transfer.AmountMinor + refund.AmountMinor);
+    }
+
+    [Theory]
+    [InlineData(100L, new long[] { 1, 1, 1 }, new long[] { 33, 33, 34 })]
+    [InlineData(1000L, new long[] { 9900, 13600 }, new long[] { 421, 579 })]
+    [InlineData(24317L, new long[] { 9900, 13600 }, new long[] { 10244, 14073 })]
+    [InlineData(1L, new long[] { 5000, 5000 }, new long[] { 0, 1 })]
+    [InlineData(0L, new long[] { 9900, 13600 }, new long[] { 0, 0 })]
+    public void AllocateMinor_FloorsEachPartAndGivesTheRemainderToTheLastStore(long total, long[] weights, long[] expected)
+    {
+        var parts = StorefrontCheckoutService.AllocateMinor(total, weights);
+
+        Assert.Equal(expected, parts);
+        Assert.Equal(total, parts.Sum());
     }
 }

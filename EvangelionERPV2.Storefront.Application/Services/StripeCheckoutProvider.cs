@@ -82,6 +82,18 @@ public sealed class StripeCheckoutProvider(AWSKMSKeyProvider secrets, IConfigura
             session.PaymentStatus ?? "unpaid", session.AmountTotal, session.Currency, CheckoutIdOf(session.Metadata), session.Mode);
     }
 
+    public async Task<long> GetChargeFeeAsync(string paymentIntentId, CancellationToken cancellationToken)
+    {
+        var intent = await new PaymentIntentService(await CreateStoredCheckoutClientAsync(cancellationToken)).GetAsync(paymentIntentId,
+            new PaymentIntentGetOptions { Expand = ["latest_charge.balance_transaction"] }, cancellationToken: cancellationToken);
+        var balance = intent.LatestCharge?.BalanceTransaction
+            ?? throw new InvalidOperationException("Stripe has not reported the charge's balance transaction yet.");
+        var currency = configuration["Storefront:Checkout:StripeTest:Currency"] ?? "brl";
+        if (!string.Equals(balance.Currency, currency, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Stripe settled the charge in a different currency than the store transfers.");
+        return balance.Fee;
+    }
+
     public async Task<string> CreateTransferAsync(Guid checkoutId, Guid enterpriseId, string destination,
         string paymentIntentId, long amountMinor, CancellationToken cancellationToken)
     {
@@ -147,6 +159,6 @@ public sealed class StripeCheckoutProvider(AWSKMSKeyProvider secrets, IConfigura
     private static string? CheckoutIdOf(Dictionary<string, string>? metadata) =>
         metadata is not null && metadata.TryGetValue("checkout_id", out var checkoutId) ? checkoutId : null;
 
-    internal static long ToMinor(decimal amount) => checked((long)Math.Round(amount * 100m, 0, MidpointRounding.AwayFromZero));
+    public static long ToMinor(decimal amount) => checked((long)Math.Round(amount * 100m, 0, MidpointRounding.AwayFromZero));
     private static string TransferGroup(Guid checkoutId) => $"limen-{checkoutId:N}";
 }
