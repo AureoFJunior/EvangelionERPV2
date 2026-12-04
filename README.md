@@ -200,18 +200,22 @@ Storefront.Web and Storefront.Api services also need their matching test-mode se
 Checkout is a separate sandbox flag, disabled by default; it also requires a Stripe test webhook
 secret, an HTTPS storefront return URL (local loopback HTTP is allowed only in Development), and a
 Stripe test Connect account with active Transfers capability on every store in the cart. Apply the
-`AddStripeCheckoutState` and `AddStripeCheckoutSessionIndex` migrations using the ERP's existing
+`AddStripeCheckoutState`, `AddStripeCheckoutSessionIndex` and `AddStorefrontRefundStatus` migrations using the ERP's existing
 database migration workflow. Configure `EVA_STOREFRONT_CHECKOUT_STRIPE_TEST_ENABLED=true`,
 `EVA_STOREFRONT_CHECKOUT_STRIPE_TEST_SECRET_KEY_NAME`,
 `EVA_STOREFRONT_CHECKOUT_STRIPE_TEST_WEBHOOK_SECRET_NAME`, and
 `EVA_STOREFRONT_CHECKOUT_STRIPE_TEST_SITE_URL` in private `.env.local`. The secret references must
 resolve to Stripe test credentials (`sk_test_` and `whsec_`). Webhook endpoint:
-`/api/v1/StorefrontPayments/StripeWebhook`. Transfers/refunds are per store through its connected
+`/api/v1/StorefrontPayments/StripeWebhook`. Subscribe the production (dashboard) endpoint and the
+local CLI to the same events: `checkout.session.completed`, `checkout.session.expired`,
+`checkout.session.async_payment_failed`, `checkout.session.async_payment_succeeded`,
+`refund.updated` and `charge.refund.updated` (the refund events finish pending store refunds and
+flag failed ones). Transfers/refunds are per store through its connected
 account; orders remain at the quoted cash amount. Never use live keys with this integration.
 For local webhook forwarding, run:
 
 ```sh
-stripe listen --forward-to http://localhost:8082/api/v1/StorefrontPayments/StripeWebhook --events checkout.session.completed,checkout.session.expired,checkout.session.async_payment_failed,checkout.session.async_payment_succeeded
+stripe listen --forward-to http://localhost:8082/api/v1/StorefrontPayments/StripeWebhook --events checkout.session.completed,checkout.session.expired,checkout.session.async_payment_failed,checkout.session.async_payment_succeeded,refund.updated,charge.refund.updated
 ```
 
 Copy the CLI's test webhook signing secret into the configured secret reference.
