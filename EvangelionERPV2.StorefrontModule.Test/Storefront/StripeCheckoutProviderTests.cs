@@ -2,11 +2,14 @@ using System.Security.Cryptography;
 using System.Text;
 using Amazon.SecretsManager;
 using Amazon.SecretsManager.Model;
+using EvangelionERPV2.Shared.Entities;
 using EvangelionERPV2.Shared.Utils;
+using EvangelionERPV2.StorefrontModule.Application.DTOs;
 using EvangelionERPV2.StorefrontModule.Application.Services;
 using Microsoft.Extensions.Configuration;
 using Moq;
 using Stripe;
+using Stripe.Checkout;
 
 namespace EvangelionERPV2.StorefrontModule.Test;
 
@@ -68,11 +71,12 @@ public sealed class StripeCheckoutProviderTests
         Assert.Equal(new StripeRefundSnapshot("re_123", "failed", checkoutId.ToString()), result.Refund);
     }
 
-    private static StripeCheckoutProvider ProviderWith(IStripeClient client)
+    private static StripeCheckoutProvider ProviderWith(IStripeClient client, bool enabled = true)
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Storefront:Checkout:StripeTest:Currency"] = "brl"
+            ["Storefront:Checkout:StripeTest:Currency"] = "brl",
+            ["Storefront:Checkout:StripeTest:Enabled"] = enabled.ToString()
         }).Build();
         return new StripeCheckoutProvider(new AWSKMSKeyProvider(Mock.Of<IAmazonSecretsManager>(), configuration), configuration, client);
     }
@@ -163,5 +167,187 @@ public sealed class StripeCheckoutProviderTests
         Assert.Equal("re_new", refund.Id);
         Assert.Equal("pi_1", created!.PaymentIntent);
         Assert.Equal(StoreMetadata(checkoutId, enterpriseId), created.Metadata);
+    }
+
+    private static Func<BaseOptions?> Captures<T>(Mock<IStripeClient> client, HttpMethod method, string path, T result, Action<RequestOptions>? request = null)
+        where T : IStripeEntity
+    {
+        BaseOptions? sent = null;
+        client.Setup(c => c.RequestAsync<T>(method, path, It.IsAny<BaseOptions>(), It.IsAny<RequestOptions>(), It.IsAny<CancellationToken>()))
+            .Callback((HttpMethod _, string _, BaseOptions options, RequestOptions requestOptions, CancellationToken _) =>
+            {
+                sent = options;
+                request?.Invoke(requestOptions);
+            })
+            .ReturnsAsync(result);
+        return () => sent;
+    }
+
+    private static readonly StorefrontQuoteDTO NoQuote = new([], 0, 0, 0, []);
+
+    [Fact]
+    public async Task CreateSession_ChargesTheTotalWithInterestOnACard_OfferingOnlyRedisplayableSavedCards()
+    {
+        var checkout = new StorefrontCheckout
+        {
+            Id = Guid.NewGuid(), Email = "ana@example.com", PaymentMethod = (int)StorefrontPaymentMethod.Card, TotalValue = 235m, TotalWithInterest = 243.17m
+        };
+        var client = new Mock<IStripeClient>(MockBehavior.Strict);
+        string? idempotencyKey = null;
+        var sent = Captures(client, HttpMethod.Post, "/v1/checkout/sessions", new Session
+        {
+            Id = "cs_1", Url = "https://checkout.stripe.com/cs_1", ClientSecret = "cs_1_secret", PaymentIntentId = "pi_1"
+        }, request => idempotencyKey = request.IdempotencyKey);
+
+        var session = await ProviderWith(client.Object).CreateSessionAsync(checkout, NoQuote, "https://limen.example/", "cus_saved", CancellationToken.None);
+
+        Assert.Equal(new StripeCheckoutSessionSnapshot("cs_1", "https://checkout.stripe.com/cs_1", "cs_1_secret", "pi_1", "unpaid"), session);
+        var options = Assert.IsType<SessionCreateOptions>(sent());
+        Assert.Equal(("payment", "embedded", "card", 24317L, "brl"), (options.Mode, options.UiMode, Assert.Single(options.PaymentMethodTypes),
+            options.LineItems[0].PriceData.UnitAmount!.Value, options.LineItems[0].PriceData.Currency));
+        Assert.Equal(("cus_saved", null, "always", "disabled"), (options.Customer, options.CustomerEmail,
+            Assert.Single(options.SavedPaymentMethodOptions.AllowRedisplayFilters), options.SavedPaymentMethodOptions.PaymentMethodSave));
+        Assert.Equal($"https://limen.example/checkout/{checkout.Id}?payment=complete&session_id={{CHECKOUT_SESSION_ID}}", options.ReturnUrl);
+        Assert.Equal(($"limen-{checkout.Id:N}", checkout.Id.ToString()), (options.PaymentIntentData.TransferGroup, options.Metadata["checkout_id"]));
+        Assert.Equal($"limen-checkout-session:{checkout.Id:N}", idempotencyKey);
+    }
+
+    [Fact]
+    public async Task CreateSession_ForAGuestPix_UsesTheirEmailAndNoSavedCards()
+    {
+        var checkout = new StorefrontCheckout { Id = Guid.NewGuid(), Email = "guest@example.com", PaymentMethod = (int)StorefrontPaymentMethod.Pix, TotalValue = 99m };
+        var client = new Mock<IStripeClient>(MockBehavior.Strict);
+        var sent = Captures(client, HttpMethod.Post, "/v1/checkout/sessions", new Session { Id = "cs_2", PaymentStatus = "unpaid" });
+
+        await ProviderWith(client.Object).CreateSessionAsync(checkout, NoQuote, "https://limen.example", null, CancellationToken.None);
+
+        var options = Assert.IsType<SessionCreateOptions>(sent());
+        Assert.Equal(("pix", 9900L, null, "guest@example.com"), (Assert.Single(options.PaymentMethodTypes),
+            options.LineItems[0].PriceData.UnitAmount!.Value, options.Customer, options.CustomerEmail));
+        Assert.Null(options.SavedPaymentMethodOptions);
+    }
+
+    [Fact]
+    public async Task NewSessionsAndConnectChecks_RefuseWhileCheckoutIsDisabled()
+    {
+        var client = new Mock<IStripeClient>(MockBehavior.Strict);
+        var provider = ProviderWith(client.Object, enabled: false);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => provider.CreateSessionAsync(
+            new StorefrontCheckout { Id = Guid.NewGuid() }, NoQuote, "https://limen.example", null, CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => provider.ValidateConnectedAccountsAsync(["acct_1"], CancellationToken.None));
+        client.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ValidateConnectedAccounts_ChecksEachAccountOnce_AndRefusesOneWithoutActiveTransfers()
+    {
+        var client = new Mock<IStripeClient>(MockBehavior.Strict);
+        Returns(client, HttpMethod.Get, "/v1/accounts/acct_ok", new Account { Id = "acct_ok", Capabilities = new AccountCapabilities { Transfers = "active" } });
+        Returns(client, HttpMethod.Get, "/v1/accounts/acct_pending", new Account { Id = "acct_pending", Capabilities = new AccountCapabilities { Transfers = "pending" } });
+        var provider = ProviderWith(client.Object);
+
+        await provider.ValidateConnectedAccountsAsync(["acct_ok", "acct_ok"], CancellationToken.None);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => provider.ValidateConnectedAccountsAsync(["acct_ok", "acct_pending"], CancellationToken.None));
+
+        client.Verify(c => c.RequestAsync<Account>(HttpMethod.Get, "/v1/accounts/acct_ok", It.IsAny<BaseOptions>(), It.IsAny<RequestOptions>(),
+            It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task ChargeFee_IsReadFromTheChargesBalanceTransaction()
+    {
+        var client = new Mock<IStripeClient>(MockBehavior.Strict);
+        var sent = Captures(client, HttpMethod.Get, "/v1/payment_intents/pi_1", new PaymentIntent
+        {
+            Id = "pi_1", LatestCharge = new Charge { Id = "ch_1", BalanceTransaction = new BalanceTransaction { Fee = 1234, Currency = "brl" } }
+        });
+
+        Assert.Equal(1234, await ProviderWith(client.Object).GetChargeFeeAsync("pi_1", CancellationToken.None));
+        Assert.Contains("latest_charge.balance_transaction", Assert.IsType<PaymentIntentGetOptions>(sent()).Expand);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("usd")]
+    public async Task ChargeFee_RefusesAMissingBalanceTransaction_OrAnotherCurrency(string? currency)
+    {
+        var client = new Mock<IStripeClient>(MockBehavior.Strict);
+        Returns(client, HttpMethod.Get, "/v1/payment_intents/pi_1", new PaymentIntent
+        {
+            Id = "pi_1", LatestCharge = new Charge { Id = "ch_1", BalanceTransaction = currency is null ? null : new BalanceTransaction { Fee = 1, Currency = currency } }
+        });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ProviderWith(client.Object).GetChargeFeeAsync("pi_1", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task CreateTransfer_RefusesANonPositiveAmount_AndAPaymentWithoutACharge()
+    {
+        var client = new Mock<IStripeClient>(MockBehavior.Strict);
+        Returns(client, HttpMethod.Get, "/v1/transfers", new StripeList<Transfer> { Data = [] });
+        Returns(client, HttpMethod.Get, "/v1/payment_intents/pi_1", new PaymentIntent { Id = "pi_1" });
+        var provider = ProviderWith(client.Object);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            provider.CreateTransferAsync(Guid.NewGuid(), Guid.NewGuid(), "acct_1", "pi_1", 0, CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            provider.CreateTransferAsync(Guid.NewGuid(), Guid.NewGuid(), "acct_1", "pi_1", 100, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task CreateRefund_RefusesARefundStripeDidNotAccept()
+    {
+        var client = new Mock<IStripeClient>(MockBehavior.Strict);
+        Returns(client, HttpMethod.Get, "/v1/refunds", new StripeList<Refund> { Data = [] });
+        Returns(client, HttpMethod.Post, "/v1/refunds", new Refund { Id = "re_failed", Status = "failed" });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            ProviderWith(client.Object).CreateRefundAsync(Guid.NewGuid(), Guid.NewGuid(), "pi_1", 100, CancellationToken.None));
+    }
+
+    private static StripeCheckoutProvider WebhookProvider(string? secretName, string secret)
+    {
+        var secrets = new Mock<IAmazonSecretsManager>();
+        secrets.Setup(c => c.GetSecretValueAsync(It.IsAny<GetSecretValueRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GetSecretValueResponse { SecretString = secret });
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Storefront:Checkout:StripeTest:WebhookSecretName"] = secretName
+        }).Build();
+        return new StripeCheckoutProvider(new AWSKMSKeyProvider(secrets.Object, configuration), configuration);
+    }
+
+    private static string Signed(string payload, string secret, out string signature)
+    {
+        var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        signature = $"t={timestamp},v1=" + Convert.ToHexStringLower(HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), Encoding.UTF8.GetBytes($"{timestamp}.{payload}")));
+        return payload;
+    }
+
+    [Fact]
+    public async Task VerifyWebhook_RefusesAMissingOrNonTestSecret_AndABadSignature()
+    {
+        const string payload = """{"id":"evt_1","object":"event","type":"checkout.session.completed","data":{"object":{"id":"cs_1","object":"checkout.session"}}}""";
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            WebhookProvider(null, "whsec_x").VerifyWebhookAsync(payload, "t=1,v1=0", CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            WebhookProvider($"live-{Guid.NewGuid():N}", "not-a-webhook-secret").VerifyWebhookAsync(payload, "t=1,v1=0", CancellationToken.None));
+        await Assert.ThrowsAsync<StripeWebhookSignatureException>(() =>
+            WebhookProvider($"bad-sig-{Guid.NewGuid():N}", "whsec_real").VerifyWebhookAsync(payload, "t=1,v1=0", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task VerifyWebhook_HandsBackAnEventThatIsNeitherSessionNorRefund_WithoutASession()
+    {
+        const string secret = "whsec_other_events";
+        var payload = Signed("""
+            {"id":"evt_pi","object":"event","api_version":"2020-08-27","type":"payment_intent.created","request":null,"data":{"object":{"id":"pi_1","object":"payment_intent"}}}
+            """, secret, out var signature);
+
+        var result = await WebhookProvider($"other-{Guid.NewGuid():N}", secret).VerifyWebhookAsync(payload, signature, CancellationToken.None);
+
+        Assert.Equal(("evt_pi", "payment_intent.created", null, null, null), (result.EventId, result.Type, result.SessionId, result.Mode, result.Refund));
     }
 }
