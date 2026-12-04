@@ -127,7 +127,8 @@ echo "    /health: $status"
 echo "==> Cleaning up"
 docker image prune -f >/dev/null
 # Newest first; the running release is never removed even if it is older than the rest.
-ls -1dt "$APP_DIR"/releases/*/ 2>/dev/null | tail -n +$((KEEP_RELEASES + 1)) | while read -r old; do
+find "$APP_DIR/releases" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -rn | cut -d' ' -f2- |
+  tail -n +$((KEEP_RELEASES + 1)) | while read -r old; do
   [[ "$(readlink -f "$old")" == "$(readlink -f "$APP_DIR/current")" ]] || rm -rf "$old"
 done
 
