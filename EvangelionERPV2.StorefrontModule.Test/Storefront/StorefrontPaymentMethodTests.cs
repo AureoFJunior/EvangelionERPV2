@@ -50,6 +50,33 @@ public sealed class StorefrontPaymentMethodTests : IDisposable
     }
 
     [Fact]
+    public async Task Setup_RacingTheSameRequestWhileStripeAnswers_ReturnsTheWinnersIntent()
+    {
+        var requestId = Guid.NewGuid();
+        var intent = new StripeSetupIntentSnapshot("seti_race", "seti_race_secret", "cus_test", "requires_payment_method", null);
+        var stripe = new Mock<IStripeSavedCardProvider>(MockBehavior.Strict);
+        stripe.Setup(provider => provider.CreateCustomerAsync(ShopperId, It.IsAny<CancellationToken>())).ReturnsAsync("cus_test");
+        stripe.Setup(provider => provider.CreateSetupIntentAsync("cus_test", ShopperId, requestId, It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                await database.SeedAsync(new StorefrontPaymentSetup
+                {
+                    Id = Guid.NewGuid(), ShopperId = ShopperId, RequestId = requestId, StripeSetupIntentId = "seti_race",
+                    Name = "Cartão pessoal", Consent = true, CreatedAt = DateTime.UtcNow
+                });
+                return intent;
+            });
+        stripe.Setup(provider => provider.GetSetupIntentAsync("seti_race", It.IsAny<CancellationToken>())).ReturnsAsync(intent);
+
+        var result = await database.CreatePaymentMethodService(stripe.Object)
+            .SetupAsync(Request(requestId, "Cartão pessoal", consent: true), CancellationToken.None);
+
+        Assert.Equal("seti_race_secret", result?.ClientSecret);
+        using var context = database.CreateContext();
+        Assert.Single(await context.StorefrontPaymentSetup.ToListAsync());
+    }
+
+    [Fact]
     public async Task Confirm_RequiresSucceededIntentAndMatchingCustomerThenPersistsOnce()
     {
         var requestId = Guid.NewGuid();

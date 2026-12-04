@@ -39,21 +39,17 @@ public sealed class StorefrontPaymentMethodService(
         if (request.ShopperId == Guid.Empty || request.RequestId == Guid.Empty || !request.Consent)
             throw new ArgumentException("A valid shopper, request id, and saved-card consent are required.");
 
-        await using var transaction = await context.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
-        if (await context.StorefrontPaymentProfile.AnyAsync(p => p.ShopperId == request.ShopperId && p.IsDeleting, cancellationToken))
-            return null;
         var name = NormalizeName(request.Name);
-        var existing = await context.StorefrontPaymentSetup.AsNoTracking()
-            .SingleOrDefaultAsync(setup => setup.ShopperId == request.ShopperId && setup.RequestId == request.RequestId, cancellationToken);
+        if (await IsDeletingAsync(request.ShopperId, cancellationToken)) return null;
+        var existing = await FindSetupAsync(request.ShopperId, request.RequestId, cancellationToken);
         if (existing is not null)
         {
             if (existing.Name != name || !existing.Consent || existing.SavedPaymentMethodId.HasValue)
                 throw new InvalidOperationException("This saved-card setup request has already been used.");
             var profile = await context.StorefrontPaymentProfile.AsNoTracking()
                 .SingleOrDefaultAsync(item => item.ShopperId == request.ShopperId, cancellationToken);
-            if (profile is null) return null;
+            if (profile is null || profile.IsDeleting) return null;
             var intent = await stripe.GetSetupIntentAsync(existing.StripeSetupIntentId, cancellationToken);
-            if (profile.IsDeleting) return null;
             return intent.CustomerId == profile.StripeCustomerId && !string.IsNullOrWhiteSpace(intent.ClientSecret)
                 ? new StorefrontPaymentSetupDTO(intent.Id, intent.ClientSecret, PublishableKey!)
                 : null;
@@ -75,24 +71,29 @@ public sealed class StorefrontPaymentMethodService(
             Consent = true,
             CreatedAt = DateTime.UtcNow
         };
-        context.StorefrontPaymentSetup.Add(pending);
-        try
+        await using (var transaction = await context.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken))
         {
-            await context.SaveChangesAsync(cancellationToken);
-        }
-        catch (DbUpdateException)
-        {
-            context.Entry(pending).State = EntityState.Detached;
-            var replay = await context.StorefrontPaymentSetup.AsNoTracking()
-                .SingleOrDefaultAsync(setup => setup.ShopperId == request.ShopperId && setup.RequestId == request.RequestId, cancellationToken);
-            if (replay is null || replay.Name != name || replay.SavedPaymentMethodId.HasValue) throw;
-            var intent = await stripe.GetSetupIntentAsync(replay.StripeSetupIntentId, cancellationToken);
-            if (intent.CustomerId != customerId || string.IsNullOrWhiteSpace(intent.ClientSecret)) throw;
-            return new StorefrontPaymentSetupDTO(intent.Id, intent.ClientSecret, PublishableKey!);
+            if (await IsDeletingAsync(request.ShopperId, cancellationToken)) return null;
+            context.StorefrontPaymentSetup.Add(pending);
+            try
+            {
+                await context.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                return new StorefrontPaymentSetupDTO(created.Id, created.ClientSecret, PublishableKey!);
+            }
+            catch (DbUpdateException)
+            {
+                context.Entry(pending).State = EntityState.Detached;
+            }
         }
 
-        await transaction.CommitAsync(cancellationToken);
-        return new StorefrontPaymentSetupDTO(created.Id, created.ClientSecret, PublishableKey!);
+        var replay = await FindSetupAsync(request.ShopperId, request.RequestId, cancellationToken);
+        if (replay is null || replay.Name != name || replay.SavedPaymentMethodId.HasValue)
+            throw new InvalidOperationException("This saved-card setup request has already been used.");
+        var replayIntent = await stripe.GetSetupIntentAsync(replay.StripeSetupIntentId, cancellationToken);
+        if (replayIntent.CustomerId != customerId || string.IsNullOrWhiteSpace(replayIntent.ClientSecret))
+            throw new InvalidOperationException("Stripe did not return a usable card setup.");
+        return new StorefrontPaymentSetupDTO(replayIntent.Id, replayIntent.ClientSecret, PublishableKey!);
     }
 
     public async Task<StorefrontPaymentMethodDTO?> ConfirmAsync(
@@ -100,9 +101,7 @@ public sealed class StorefrontPaymentMethodService(
     {
         if (!Enabled || request.ShopperId == Guid.Empty || string.IsNullOrWhiteSpace(request.SetupIntentId)) return null;
 
-        await using var transaction = await context.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
-
-        var pending = await context.StorefrontPaymentSetup.SingleOrDefaultAsync(
+        var pending = await context.StorefrontPaymentSetup.AsNoTracking().SingleOrDefaultAsync(
             setup => setup.ShopperId == request.ShopperId && setup.StripeSetupIntentId == request.SetupIntentId,
             cancellationToken);
         if (pending is null || !pending.Consent || DateTime.UtcNow - pending.CreatedAt > SetupLifetime) return null;
@@ -124,41 +123,56 @@ public sealed class StorefrontPaymentMethodService(
         if (!string.Equals(card.Type, "card", StringComparison.Ordinal) || card.CustomerId != profile.StripeCustomerId) return null;
         await stripe.SetAllowRedisplayAsync(card.Id, cancellationToken);
 
-        var hasDefault = await context.StorefrontSavedPaymentMethods.AnyAsync(
-            method => method.ShopperId == request.ShopperId && method.IsDefault, cancellationToken);
-        var method = new SavedPaymentMethodEntity
+        await using (var transaction = await context.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken))
         {
-            Id = Guid.NewGuid(),
-            ShopperId = request.ShopperId,
-            StripeCustomerId = profile.StripeCustomerId,
-            StripePaymentMethodId = card.Id,
-            Name = pending.Name ?? DefaultName(card),
-            Brand = card.Brand,
-            LastFour = card.LastFour,
-            ExpMonth = card.ExpMonth,
-            ExpYear = card.ExpYear,
-            IsDefault = !hasDefault,
-            CreatedAt = DateTime.UtcNow
-        };
-        context.StorefrontSavedPaymentMethods.Add(method);
-        pending.SavedPaymentMethodId = method.Id;
-        try
-        {
-            await context.SaveChangesAsync(cancellationToken);
-        }
-        catch (DbUpdateException)
-        {
-            context.Entry(method).State = EntityState.Detached;
-            context.Entry(pending).State = EntityState.Detached;
-            var replay = await context.StorefrontSavedPaymentMethods.AsNoTracking()
-                .SingleOrDefaultAsync(item => item.ShopperId == request.ShopperId && item.StripePaymentMethodId == card.Id, cancellationToken);
-            if (replay is null) throw;
-            return ToDto(replay);
+            if (await IsDeletingAsync(request.ShopperId, cancellationToken)) return null;
+            var setup = await context.StorefrontPaymentSetup.SingleOrDefaultAsync(item => item.Id == pending.Id, cancellationToken);
+            if (setup is null) return null;
+            if (!setup.SavedPaymentMethodId.HasValue)
+            {
+                var hasDefault = await context.StorefrontSavedPaymentMethods.AnyAsync(
+                    method => method.ShopperId == request.ShopperId && method.IsDefault, cancellationToken);
+                var method = new SavedPaymentMethodEntity
+                {
+                    Id = Guid.NewGuid(),
+                    ShopperId = request.ShopperId,
+                    StripeCustomerId = profile.StripeCustomerId,
+                    StripePaymentMethodId = card.Id,
+                    Name = setup.Name ?? DefaultName(card),
+                    Brand = card.Brand,
+                    LastFour = card.LastFour,
+                    ExpMonth = card.ExpMonth,
+                    ExpYear = card.ExpYear,
+                    IsDefault = !hasDefault,
+                    CreatedAt = DateTime.UtcNow
+                };
+                context.StorefrontSavedPaymentMethods.Add(method);
+                setup.SavedPaymentMethodId = method.Id;
+                try
+                {
+                    await context.SaveChangesAsync(cancellationToken);
+                    await transaction.CommitAsync(cancellationToken);
+                    return ToDto(method);
+                }
+                catch (DbUpdateException)
+                {
+                    context.Entry(method).State = EntityState.Detached;
+                    context.Entry(setup).State = EntityState.Detached;
+                }
+            }
         }
 
-        await transaction.CommitAsync(cancellationToken);
-        return ToDto(method);
+        var replay = await context.StorefrontSavedPaymentMethods.AsNoTracking()
+            .SingleOrDefaultAsync(item => item.ShopperId == request.ShopperId && item.StripePaymentMethodId == card.Id, cancellationToken);
+        return replay is null ? throw new InvalidOperationException("The saved card could not be stored; try again.") : ToDto(replay);
     }
+
+    private Task<bool> IsDeletingAsync(Guid shopperId, CancellationToken cancellationToken) =>
+        context.StorefrontPaymentProfile.AnyAsync(profile => profile.ShopperId == shopperId && profile.IsDeleting, cancellationToken);
+
+    private Task<StorefrontPaymentSetup?> FindSetupAsync(Guid shopperId, Guid requestId, CancellationToken cancellationToken) =>
+        context.StorefrontPaymentSetup.AsNoTracking()
+            .SingleOrDefaultAsync(setup => setup.ShopperId == shopperId && setup.RequestId == requestId, cancellationToken);
 
     public async Task<bool> SetDefaultAsync(Guid shopperId, Guid id, CancellationToken cancellationToken)
     {
