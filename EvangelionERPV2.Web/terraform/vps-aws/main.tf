@@ -214,7 +214,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "backups" {
 # The repository itself is created by buildPushDeploy.yml ("Ensure ECR repository exists") and is
 # only read here. Every build pushes four sha- images; without this the repository grows forever.
 # The floating tags (latest, worker-*-latest) always sit on the newest build, so they are never
-# among the expired ones.
+# among the expired ones. The untagged rule cannot break a pinned multi-arch build: ECR does not
+# expire an image a manifest list references until that list is gone, so the untagged per-arch
+# children of a sha- index live as long as the index does.
 resource "aws_ecr_lifecycle_policy" "app" {
   repository = data.aws_ecr_repository.app.name
 
