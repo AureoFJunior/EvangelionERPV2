@@ -173,6 +173,7 @@ public sealed class StorefrontPaymentMethodService(
             .Where(method => method.ShopperId == shopperId && method.IsDefault)
             .ToListAsync(cancellationToken);
         foreach (var method in current) method.IsDefault = false;
+        await context.SaveChangesAsync(cancellationToken);
         selected.IsDefault = true;
         await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);

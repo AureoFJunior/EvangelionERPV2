@@ -73,6 +73,12 @@ namespace EvangelionERPV2.StorefrontModule.Test
 
 #pragma warning disable EF1002
             context.Database.ExecuteSqlRaw($"CREATE TABLE \"{entityType.GetTableName()}\" ({string.Join(", ", columns)}, PRIMARY KEY(\"Id\"))");
+            // Unique indexes stay: idempotency (webhook events, transfers, refunds, orders) rests on them.
+            foreach (var index in entityType.GetIndexes().Where(index => index.IsUnique))
+                context.Database.ExecuteSqlRaw(
+                    $"CREATE UNIQUE INDEX \"{index.GetDatabaseName()}\" ON \"{entityType.GetTableName()}\" " +
+                    $"({string.Join(", ", index.Properties.Select(property => $"\"{property.Name}\""))})" +
+                    (index.GetFilter() is { } filter ? $" WHERE {filter}" : ""));
 #pragma warning restore EF1002
         }
 
