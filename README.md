@@ -706,7 +706,7 @@ Secrets Manager for secrets and S3 for photos and backups. No EC2, no RDS.
 | One-time host setup: Docker, ufw, swap, log limits, deploy user, ECR credential helper, backup timer | `scripts/vps-bootstrap.sh` |
 | The `evangelion/vps/*` secrets (database, Redis, RabbitMQ) | `scripts/vps-secrets.sh` |
 | IAM user for the box, backup bucket, ECR lifecycle | `EvangelionERPV2.Web/terraform/vps-aws/` |
-| Deploy: pull, back up, migrate, sync the app login, switch, wait for `/health` | `scripts/vps-deploy.sh`, job `deploy_hostgator` |
+| Deploy: pull, back up, migrate, sync the app login, switch, wait for `/health`, put the previous release back if it never answers | `scripts/vps-deploy.sh`, job `deploy_hostgator` |
 | Nightly backup to S3, and the restore drill | `scripts/vps-db-backup.sh`, `scripts/vps-db-restore-drill.sh` |
 
 **First deployment, in order**
@@ -754,7 +754,9 @@ Secrets Manager for secrets and S3 for photos and backups. No EC2, no RDS.
    variables. That last one switches `buildPushDeploy.yml` from the EC2 job to the VPS job.
 7. **Deploy.** Push to `release`. The run builds the images, generates `migrations.sql`, uploads
    the release, creates the database and the `evangelion_app` login, and fails unless
-   `https://<HOSTGATOR_PUBLIC_HOST>/health` answers `Healthy`.
+   `https://<HOSTGATOR_PUBLIC_HOST>/health` answers `Healthy`. If the API never reports healthy from
+   inside the network, the deploy puts the previous release's images and `current` back, starts it
+   and fails; on the very first deploy there is nothing to go back to, so it only fails.
 8. **Restore drill**, before relying on it and then monthly:
    `sudo -iu deploy /opt/evangelion/current/scripts/vps-db-restore-drill.sh s3://<bucket>/sql/<yyyy>/<mm>/<file>.bak.gz.gpg`,
    run on a machine that has the private key imported (the VPS does not).

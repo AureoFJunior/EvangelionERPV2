@@ -12,7 +12,10 @@
 #      previous release still serving and still named in .env;
 #   3. sync the app login from the connection string it will use;
 #   4. pin the new image tags in .env (so a reboot restarts this release, not "latest"), switch
-#      `current`, start everything, and wait for /health from inside the Docker network.
+#      `current`, start everything, and wait for /health from inside the Docker network;
+#   5. if /health never answers, put back the previous release's image tags and `current`, start it
+#      again and fail. The migrations stay applied: they have to be backward compatible, or the way
+#      back is the `premigration` backup.
 #
 # Usage: vps-deploy.sh <sha> <ecr-repository-uri>
 #   e.g. vps-deploy.sh 1a2b3c4 123456789012.dkr.ecr.us-east-1.amazonaws.com/evangelionerpv2
@@ -77,10 +80,27 @@ compose up -d --wait sqlserver
 "$SCRIPTS/vps-db-update.sh" "$RELEASE_DIR/migrations.sql"
 "$SCRIPTS/vps-db-init.sh"
 
+declare -A PREVIOUS_IMAGES=()
+for key in "${!IMAGES[@]}"; do PREVIOUS_IMAGES[$key]="$(env_value "$key")"; done
+
+rollback() {
+  if [[ -z "$PREVIOUS" || "$PREVIOUS" == "$RELEASE_DIR" || ! -d "$PREVIOUS" ]]; then
+    echo "No earlier release to go back to; leaving $SHA in place." >&2
+    return
+  fi
+  echo "==> Rolling back to $PREVIOUS" >&2
+  for key in "${!PREVIOUS_IMAGES[@]}"; do
+    set_env "$key" "${PREVIOUS_IMAGES[$key]}"
+    unset "$key"
+  done
+  ln -sfn "$PREVIOUS" "$APP_DIR/current"
+  RELEASE_DIR="$PREVIOUS" compose up -d --remove-orphans >&2 || echo "Rollback start failed; check the stack by hand." >&2
+}
+
 echo "==> Starting release"
 for key in "${!IMAGES[@]}"; do set_env "$key" "${IMAGES[$key]}"; done
 ln -sfn "$RELEASE_DIR" "$APP_DIR/current"
-compose up -d --remove-orphans
+compose up -d --remove-orphans || { rollback; exit 1; }
 # Redeploying the running SHA (the documented way to apply a rotated password) changes neither image
 # nor config, so Compose keeps the apps running on the secrets they cached at startup.
 if [[ "$PREVIOUS" == "$RELEASE_DIR" ]]; then
@@ -96,7 +116,7 @@ until [[ "$status" == "Healthy" || "$status" == "Degraded" ]]; do
   if (( SECONDS > deadline )); then
     echo "API did not report healthy within ${HEALTH_TIMEOUT_SECONDS}s (last: ${status:-no answer})." >&2
     compose logs --tail 80 evangelionerpv2 >&2 || true
-    echo "Previous release: ${PREVIOUS:-none}. Roll back with: $SCRIPTS/vps-deploy.sh <previous-sha> $REPOSITORY" >&2
+    rollback
     exit 1
   fi
   sleep 5
