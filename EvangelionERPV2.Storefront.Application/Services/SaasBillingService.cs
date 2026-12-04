@@ -223,7 +223,7 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
 
     private string GetPublishableKey()
     {
-        var key = configuration[$"{ConfigPath}:PublishableKey"] ?? configuration["Storefront:SavedCards:StripeTest:PublishableKey"];
+        var key = configuration[$"{ConfigPath}:PublishableKey"];
         if (string.IsNullOrWhiteSpace(key) || !key.StartsWith("pk_test_", StringComparison.Ordinal))
             throw new InvalidOperationException("SaaS billing publishable test key is not configured.");
         return key;
