@@ -4,7 +4,8 @@ using Stripe;
 
 namespace EvangelionERPV2.StorefrontModule.Application.Services;
 
-public sealed class StripeSavedCardProvider(AWSKMSKeyProvider secrets, IConfiguration configuration) : IStripeSavedCardProvider
+public sealed class StripeSavedCardProvider(AWSKMSKeyProvider secrets, IConfiguration configuration, IStripeClient? stripeClient = null)
+    : IStripeSavedCardProvider
 {
     public async Task<string> CreateCustomerAsync(Guid shopperId, CancellationToken cancellationToken)
     {
@@ -97,7 +98,7 @@ public sealed class StripeSavedCardProvider(AWSKMSKeyProvider secrets, IConfigur
         }
     }
 
-    private async Task<StripeClient> CreateClientAsync(CancellationToken cancellationToken)
+    private async Task<IStripeClient> CreateClientAsync(CancellationToken cancellationToken)
     {
         var secretName = configuration["Storefront:SavedCards:StripeTest:SecretKeyName"];
         if (!bool.TryParse(configuration["Storefront:SavedCards:StripeTest:Enabled"], out var enabled) || !enabled ||
@@ -110,7 +111,7 @@ public sealed class StripeSavedCardProvider(AWSKMSKeyProvider secrets, IConfigur
 
     // Account deletion must remain possible after the feature flag is turned off. This path
     // bypasses only the feature flag and still refuses every non-test credential.
-    private async Task<StripeClient> CreateCleanupClientAsync(CancellationToken cancellationToken)
+    private async Task<IStripeClient> CreateCleanupClientAsync(CancellationToken cancellationToken)
     {
         var secretName = configuration["Storefront:SavedCards:StripeTest:SecretKeyName"];
         if (string.IsNullOrWhiteSpace(secretName))
@@ -118,12 +119,12 @@ public sealed class StripeSavedCardProvider(AWSKMSKeyProvider secrets, IConfigur
         return await CreateTestClientAsync(secretName, cancellationToken);
     }
 
-    private async Task<StripeClient> CreateTestClientAsync(string secretName, CancellationToken cancellationToken)
+    private async Task<IStripeClient> CreateTestClientAsync(string secretName, CancellationToken cancellationToken)
     {
         var apiKey = await secrets.GetKMSKeyAsync(secretName, cancellationToken);
         if (!apiKey.StartsWith("sk_test_", StringComparison.Ordinal))
             throw new InvalidOperationException("Stripe saved cards require a test-mode API key.");
-        return new StripeClient(apiKey);
+        return stripeClient ?? new StripeClient(apiKey);
     }
 
     private static StripeSetupIntentSnapshot Snapshot(SetupIntent intent) => new(
