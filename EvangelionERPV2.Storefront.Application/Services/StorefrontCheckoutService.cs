@@ -258,6 +258,31 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
             return ToDto(await ExpireAsync(checkout));
         }
 
+        public async Task<int> RetryStuckSettlementsAsync(TimeSpan olderThan, CancellationToken cancellationToken)
+        {
+            var cutoff = Now - olderThan;
+            var stuck = await _context.StorefrontCheckout.AsNoTracking()
+                .Where(c => c.Status == (int)StorefrontCheckoutStatus.Settling && c.SettleAttempts < MaxSettleAttempts &&
+                    (c.UpdatedAt ?? c.CreatedAt) <= cutoff)
+                .OrderBy(c => c.UpdatedAt ?? c.CreatedAt)
+                .Select(c => c.Id)
+                .Take(50)
+                .ToListAsync(cancellationToken);
+            foreach (var id in stuck)
+            {
+                try
+                {
+                    await SettleAsync(id, refundLastStore: false);
+                }
+                catch (Exception exception)
+                {
+                    Log.Logger.Error(exception, "Limen checkout [{CheckoutId}] is still Settling after the sweep retried it", id);
+                    _context.ChangeTracker.Clear();
+                }
+            }
+            return stuck.Count;
+        }
+
         public async Task<StorefrontCheckoutDTO?> RenewPixAsync(Guid id)
         {
             var checkout = await _context.StorefrontCheckout.FirstOrDefaultAsync(c => c.Id == id);

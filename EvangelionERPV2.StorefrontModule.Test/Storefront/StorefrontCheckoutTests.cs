@@ -4,6 +4,7 @@ using EvangelionERPV2.Shared.Enums;
 using EvangelionERPV2.StorefrontModule.Application.DTOs;
 using EvangelionERPV2.StorefrontModule.Application.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Moq;
 
 namespace EvangelionERPV2.StorefrontModule.Test
@@ -475,6 +476,47 @@ namespace EvangelionERPV2.StorefrontModule.Test
 
             Assert.Equal(StorefrontCheckoutStatus.Paid, paid.Status);
             Assert.Equal(StorefrontOutcomeKind.RefundedOutOfStock, paid.Outcomes.Single().Outcome);
+        }
+
+        [Fact]
+        public async Task TheSettlementSweep_FinishesCheckoutsStuckInSettling_AndLeavesRecentOnesToTheirOwnRun()
+        {
+            var (_, _, mug, pen) = await TwoShopsAsync();
+            var stuck = (await Service().CreateAsync(Request(99m, StorefrontPaymentMethod.Card, null, (mug.Id, 1)))).Checkout!;
+            var recent = (await Service().CreateAsync(Request(136m, StorefrontPaymentMethod.Card, null, (pen.Id, 2)))).Checkout!;
+            async Task MarkSettling(Guid id, DateTime updatedAt)
+            {
+                using var context = _database.CreateContext();
+                await context.StorefrontCheckout.Where(c => c.Id == id).ExecuteUpdateAsync(set => set
+                    .SetProperty(c => c.Status, (int)StorefrontCheckoutStatus.Settling)
+                    .SetProperty(c => c.PaidAt, updatedAt)
+                    .SetProperty(c => c.UpdatedAt, updatedAt));
+            }
+            await MarkSettling(stuck.Id, _clock.Now.AddMinutes(-11));
+            await MarkSettling(recent.Id, _clock.Now.AddMinutes(-2));
+
+            var tried = await Service().RetryStuckSettlementsAsync(TimeSpan.FromMinutes(10), CancellationToken.None);
+
+            Assert.Equal(1, tried);
+            using var check = _database.CreateContext();
+            Assert.Equal((int)StorefrontCheckoutStatus.Paid, (await check.StorefrontCheckout.SingleAsync(c => c.Id == stuck.Id)).Status);
+            Assert.Equal((int)StorefrontCheckoutStatus.Settling, (await check.StorefrontCheckout.SingleAsync(c => c.Id == recent.Id)).Status);
+            Assert.Equal([stuck.Id.ToString()], await check.Order.Select(o => o.ExternalReference!).ToListAsync());
+        }
+
+        [Theory]
+        [InlineData(null, 10)]
+        [InlineData("25", 25)]
+        [InlineData("0", 10)]
+        public void TheSettlementSweep_WaitsTheConfiguredMinutes(string? configured, int expected)
+        {
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Storefront:Checkout:SettleSweepMinutes"] = configured }).Build();
+
+            var sweep = new StorefrontModule.Application.Workers.StorefrontSettlementSweep(
+                Mock.Of<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(), Mock.Of<EvangelionERPV2.Shared.Utils.IDistributedLease>(), configuration);
+
+            Assert.Equal(TimeSpan.FromMinutes(expected), sweep.StuckAfter);
         }
 
         [Fact]

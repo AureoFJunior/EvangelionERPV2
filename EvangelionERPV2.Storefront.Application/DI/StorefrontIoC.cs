@@ -18,6 +18,7 @@ namespace EvangelionERPV2.StorefrontModule.Application.DI
             services.AddScoped<ISaasBillingService, SaasBillingService>();
             services.AddScoped<IStorefrontCategoryService, StorefrontCategoryService>();
             services.AddScoped<StorefrontPromotionService>();
+            services.AddHostedService<StorefrontSettlementSweep>();
 
             // ERP -> Limen e-mails (review spec L4): only when both ends are configured.
             if (Uri.TryCreate(configuration["Storefront:EventsUrl"], UriKind.Absolute, out var eventsUrl) &&
