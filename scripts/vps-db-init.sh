@@ -46,8 +46,8 @@ APP_PASSWORD="$(connection_value 'password|pwd')"
 [[ -n "$APP_USER" && -n "$APP_PASSWORD" ]] ||
   { echo "The connection string in $SECRET_ID has no User Id or Password." >&2; exit 1; }
 [[ "$APP_USER" != "sa" ]] || { echo "The app must not connect as sa." >&2; exit 1; }
-[[ "$APP_USER" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] ||
-  { echo "Login name '$APP_USER' must be a plain identifier." >&2; exit 1; }
+[[ "$APP_USER" =~ ^[A-Za-z_][A-Za-z0-9_]{0,127}$ ]] ||
+  { echo "Login name '$APP_USER' must be a plain identifier of at most 128 characters." >&2; exit 1; }
 # QUOTENAME returns NULL past 128 characters, and EXEC of a NULL statement does nothing at all.
 (( ${#APP_PASSWORD} <= 128 )) ||
   { echo "The password in $SECRET_ID is longer than SQL Server's 128 characters." >&2; exit 1; }
