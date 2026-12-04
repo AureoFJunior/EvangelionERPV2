@@ -15,7 +15,7 @@
 #     Compose 2.24+ for `!reset`.
 #   * Log limits in daemon.json: json-file logs grow without bound, and a full disk stops SQL Server.
 #   * 4 GB swap: a memory spike then slows the box down instead of OOM-killing SQL Server.
-#   * ufw allows 22, 80 and 443 only. Docker bypasses ufw for published ports, which is why the
+#   * ufw allows sshd's port(s), 80 and 443 only. Docker bypasses ufw for published ports, which is why the
 #     compose files publish nothing but Caddy's.
 #   * A deploy user for the pipeline. It is in the docker group, which is root-equivalent, so its
 #     key is the production key.
@@ -105,7 +105,14 @@ APT
 systemctl enable --now unattended-upgrades fail2ban
 
 echo "==> Firewall"
-ufw allow OpenSSH >/dev/null
+# Whatever port sshd really listens on, not just 22: the workflow supports HOSTGATOR_PORT, and a
+# firewall that only opens 22 would lock out a box moved to another port.
+mkdir -p /run/sshd
+ssh_ports="$(sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }')"
+[[ -n "$ssh_ports" ]] || ssh_ports=22
+for port in $ssh_ports; do
+  ufw allow "$port/tcp" >/dev/null
+done
 ufw allow 80/tcp >/dev/null
 ufw allow 443/tcp >/dev/null
 ufw allow 443/udp >/dev/null
@@ -138,7 +145,8 @@ fi
 
 # Keys only, but never before a key is in place: on a fresh HostGator box the first login is often
 # root with a password, and switching that off with no key would lock everyone out.
-if [[ -s "$DEPLOY_HOME/.ssh/authorized_keys" ]]; then
+# Root needs a key too, or prohibit-password locks out the only admin login.
+if [[ -s "$DEPLOY_HOME/.ssh/authorized_keys" && -s /root/.ssh/authorized_keys ]]; then
   echo "==> SSH: keys only"
   cat > /etc/ssh/sshd_config.d/10-evangelion.conf <<'SSHD'
 PasswordAuthentication no
@@ -147,7 +155,7 @@ PermitRootLogin prohibit-password
 SSHD
   systemctl reload ssh 2>/dev/null || systemctl reload sshd
 else
-  echo "Warning: no deploy key yet, so SSH password login was left as it is." >&2
+  echo "Warning: no deploy key or no key in /root/.ssh/authorized_keys yet, so SSH password login was left as it is. Add both and re-run." >&2
 fi
 
 echo "==> $APP_DIR"

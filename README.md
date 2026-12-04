@@ -715,7 +715,9 @@ Secrets Manager for secrets and S3 for photos and backups. No EC2, no RDS.
    `terraform.tfvars`, fill it in, then `terraform init && terraform apply`. Create the key by hand,
    so it never sits in terraform state:
    `aws iam create-access-key --user-name evangelion-vps`.
-2. **The VPS.** Ubuntu 24.04, plain image, no cPanel. Make a deploy key pair for GitHub Actions
+2. **The VPS.** Ubuntu 24.04, plain image, no cPanel. Put your own key on root first
+   (`ssh-copy-id root@<vps>`): bootstrap turns off password login only once both root and the
+   deploy user have a key, and leaves it on otherwise. Make a deploy key pair for GitHub Actions
    (`ssh-keygen -t ed25519 -f hostgator-deploy -N ''`), then:
 
    ```bash
