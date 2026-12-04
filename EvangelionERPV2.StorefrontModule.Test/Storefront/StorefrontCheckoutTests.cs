@@ -4,6 +4,7 @@ using EvangelionERPV2.Shared.Enums;
 using EvangelionERPV2.StorefrontModule.Application.DTOs;
 using EvangelionERPV2.StorefrontModule.Application.Services;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Moq;
 
 namespace EvangelionERPV2.StorefrontModule.Test
@@ -22,7 +23,9 @@ namespace EvangelionERPV2.StorefrontModule.Test
             public override DateTimeOffset GetUtcNow() => new(Now);
         }
 
-        private StorefrontCheckoutService Service(bool simulate = true) => _database.CreateCheckoutService(_clock, simulate);
+        private StorefrontCheckoutService Service(bool simulate = true, IStripeCheckoutProvider? stripe = null,
+            bool stripeEnabled = false, bool skipConnectTransfers = false) =>
+            _database.CreateCheckoutService(_clock, simulate, stripe, stripeEnabled, skipConnectTransfers: skipConnectTransfers);
 
         private static StorefrontCustomerDTO Ana(bool optIn = false) => new("Ana@Example.com", "Ana Souza", "52998224725", "11987654321", optIn);
 
@@ -30,6 +33,108 @@ namespace EvangelionERPV2.StorefrontModule.Test
 
         private static StorefrontCheckoutRequestDTO Request(decimal expected, StorefrontPaymentMethod method, Guid? shopper, params (Guid Id, int Qty)[] lines) =>
             new(lines.Select(l => new StorefrontCartLineDTO(l.Id, l.Qty)).ToList(), Ana(optIn: true), Paulista, method, expected, shopper);
+
+        [Fact]
+        public async Task SimulateAsync_RefusesARealStripeCheckoutEvenWhenSimulatorIsEnabled()
+        {
+            var checkout = new StorefrontCheckout
+            {
+                Id = Guid.NewGuid(), Email = "ana@example.com", Status = (int)StorefrontCheckoutStatus.AwaitingPayment,
+                PaymentMethod = (int)StorefrontPaymentMethod.Card, TotalValue = 100m, Simulated = false
+            };
+            await _database.SeedAsync(checkout);
+
+            var result = await Service(simulate: true).SimulateAsync(checkout.Id, StorefrontSimulatedOutcome.Approve);
+
+            Assert.Null(result);
+            using var context = _database.CreateContext();
+            Assert.Equal((int)StorefrontCheckoutStatus.AwaitingPayment, (await context.StorefrontCheckout.SingleAsync()).Status);
+        }
+
+        [Fact]
+        public async Task CreateAsync_ReturnsEmbeddedStripeSessionOnlyAfterConnectPreflight()
+        {
+            var (_, _, mug, pen) = await TwoShopsAsync();
+            var stripe = new Mock<IStripeCheckoutProvider>(MockBehavior.Strict);
+            stripe.Setup(provider => provider.ValidateConnectedAccountsAsync(It.Is<IReadOnlyList<string>>(ids => ids.Count == 2), It.IsAny<CancellationToken>()))
+                .Returns(Task.CompletedTask);
+            stripe.Setup(provider => provider.CreateSessionAsync(
+                    It.IsAny<StorefrontCheckout>(), It.IsAny<StorefrontQuoteDTO>(), "https://limen.example", null, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new StripeCheckoutSessionSnapshot("cs_test_1", "https://checkout.stripe.com/c/pay/cs_test_1",
+                    "cs_test_1_secret_embedded", "pi_test_1", "unpaid"));
+            var service = Service(simulate: false, stripe: stripe.Object, stripeEnabled: true);
+            var quote = await service.QuoteAsync([new StorefrontCartLineDTO(mug.Id, 1), new StorefrontCartLineDTO(pen.Id, 1)]);
+
+            var result = await service.CreateAsync(Request(quote.Total, StorefrontPaymentMethod.Card, null, (mug.Id, 1), (pen.Id, 1)));
+
+            Assert.NotNull(result.Checkout);
+            Assert.Equal("https://checkout.stripe.com/c/pay/cs_test_1", result.Checkout.PaymentUrl);
+            Assert.Equal("cs_test_1_secret_embedded", result.Checkout.PaymentClientSecret);
+            Assert.Equal("pk_test_for_tests", result.Checkout.PaymentPublishableKey);
+            Assert.False(result.Checkout.Simulated);
+            using var context = _database.CreateContext();
+            var persisted = await context.StorefrontCheckout.SingleAsync();
+            Assert.Equal(("cs_test_1", "unpaid"), (persisted.StripeCheckoutSessionId, persisted.StripePaymentStatus));
+            stripe.Verify(provider => provider.CreateSessionAsync(It.IsAny<StorefrontCheckout>(), It.IsAny<StorefrontQuoteDTO>(),
+                "https://limen.example", null, It.IsAny<CancellationToken>()), Times.Once);
+            stripe.Verify(provider => provider.ValidateConnectedAccountsAsync(It.Is<IReadOnlyList<string>>(ids => ids.Count == 2),
+                It.IsAny<CancellationToken>()), Times.Once);
+        }
+
+        [Fact]
+        public async Task SandboxStripeCheckout_IsExposedAsProviderPaymentWithoutEnablingSimulatorOrConnectTransfers()
+        {
+            var (_, _, mug, _) = await TwoShopsAsync();
+            var stripe = new Mock<IStripeCheckoutProvider>(MockBehavior.Strict);
+            stripe.Setup(provider => provider.CreateSessionAsync(
+                    It.IsAny<StorefrontCheckout>(), It.IsAny<StorefrontQuoteDTO>(), "https://limen.example", null, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new StripeCheckoutSessionSnapshot("cs_test_sandbox", "https://checkout.stripe.com/c/pay/cs_test_sandbox",
+                    "cs_test_sandbox_secret_embedded", "pi_test_sandbox", "unpaid"));
+            var service = Service(stripe: stripe.Object, stripeEnabled: true, skipConnectTransfers: true);
+            var quote = await service.QuoteAsync([new StorefrontCartLineDTO(mug.Id, 1)]);
+
+            var created = await service.CreateAsync(Request(quote.Total, StorefrontPaymentMethod.Card, null, (mug.Id, 1)));
+
+            Assert.False(created.Checkout!.Simulated);
+            Assert.Equal("cs_test_sandbox_secret_embedded", created.Checkout!.PaymentClientSecret);
+            Assert.False((await service.GetAsync(created.Checkout!.Id))!.Simulated);
+            Assert.Null(await service.SimulateAsync(created.Checkout!.Id, StorefrontSimulatedOutcome.Approve));
+            using var context = _database.CreateContext();
+            Assert.True((await context.StorefrontCheckout.SingleAsync()).Simulated);
+            stripe.Verify(provider => provider.CreateSessionAsync(It.IsAny<StorefrontCheckout>(), It.IsAny<StorefrontQuoteDTO>(),
+                "https://limen.example", null, It.IsAny<CancellationToken>()), Times.Once);
+            stripe.VerifyNoOtherCalls();
+        }
+
+        [Theory]
+        [InlineData(StorefrontCheckoutStatus.Settling, "checkout.session.expired")]
+        [InlineData(StorefrontCheckoutStatus.Paid, "checkout.session.expired")]
+        [InlineData(StorefrontCheckoutStatus.Settling, "checkout.session.async_payment_failed")]
+        [InlineData(StorefrontCheckoutStatus.Paid, "checkout.session.async_payment_failed")]
+        public async Task LateFailureWebhook_DoesNotRegressPaidOrSettlingCheckout(StorefrontCheckoutStatus status, string eventType)
+        {
+            var id = Guid.NewGuid();
+            await _database.SeedAsync(new StorefrontCheckout
+            {
+                Id = id, Email = "ana@example.com", Status = (int)status, PaymentMethod = (int)StorefrontPaymentMethod.Card,
+                TotalValue = 100m, TotalWithInterest = 120m, Simulated = false,
+                StripeCheckoutSessionId = "cs_test_1", StripePaymentIntentId = "pi_test_1",
+                StripePaymentStatus = "paid", QuoteJson = "{}", CustomerJson = "{}", AddressJson = "{}", OutcomesJson = "[]"
+            });
+            var stripe = new Mock<IStripeCheckoutProvider>(MockBehavior.Strict);
+            stripe.Setup(provider => provider.VerifyWebhookAsync("{}", "signature", It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new StripeCheckoutWebhookSnapshot("evt_late", eventType, "cs_test_1", "pi_test_1",
+                    "unpaid", 12000, "brl", id.ToString()));
+
+            await _database.CreateCheckoutService(_clock, simulate: true, stripeCheckout: stripe.Object, stripeEnabled: true)
+                .HandleStripeWebhookAsync("{}", "signature", CancellationToken.None);
+
+            using var context = _database.CreateContext();
+            Assert.Equal((int)status, (await context.StorefrontCheckout.SingleAsync()).Status);
+            Assert.Single(await context.StorefrontStripeWebhookEvents.ToListAsync());
+            stripe.Verify(provider => provider.VerifyWebhookAsync("{}", "signature", It.IsAny<CancellationToken>()), Times.Once);
+            stripe.VerifyNoOtherCalls();
+        }
 
         /// <summary>Two listed shops: Aurora (shipping 20, delivery 2+3..2+7) with a mug, Traço (shipping 20) with a pen.</summary>
         private async Task<(Enterprise Aurora, Enterprise Traco, Product Mug, Product Pen)> TwoShopsAsync(decimal mugStock = 5, decimal penStock = 5)
@@ -371,6 +476,47 @@ namespace EvangelionERPV2.StorefrontModule.Test
 
             Assert.Equal(StorefrontCheckoutStatus.Paid, paid.Status);
             Assert.Equal(StorefrontOutcomeKind.RefundedOutOfStock, paid.Outcomes.Single().Outcome);
+        }
+
+        [Fact]
+        public async Task TheSettlementSweep_FinishesCheckoutsStuckInSettling_AndLeavesRecentOnesToTheirOwnRun()
+        {
+            var (_, _, mug, pen) = await TwoShopsAsync();
+            var stuck = (await Service().CreateAsync(Request(99m, StorefrontPaymentMethod.Card, null, (mug.Id, 1)))).Checkout!;
+            var recent = (await Service().CreateAsync(Request(136m, StorefrontPaymentMethod.Card, null, (pen.Id, 2)))).Checkout!;
+            async Task MarkSettling(Guid id, DateTime updatedAt)
+            {
+                using var context = _database.CreateContext();
+                await context.StorefrontCheckout.Where(c => c.Id == id).ExecuteUpdateAsync(set => set
+                    .SetProperty(c => c.Status, (int)StorefrontCheckoutStatus.Settling)
+                    .SetProperty(c => c.PaidAt, updatedAt)
+                    .SetProperty(c => c.UpdatedAt, updatedAt));
+            }
+            await MarkSettling(stuck.Id, _clock.Now.AddMinutes(-11));
+            await MarkSettling(recent.Id, _clock.Now.AddMinutes(-2));
+
+            var tried = await Service().RetryStuckSettlementsAsync(TimeSpan.FromMinutes(10), CancellationToken.None);
+
+            Assert.Equal(1, tried);
+            using var check = _database.CreateContext();
+            Assert.Equal((int)StorefrontCheckoutStatus.Paid, (await check.StorefrontCheckout.SingleAsync(c => c.Id == stuck.Id)).Status);
+            Assert.Equal((int)StorefrontCheckoutStatus.Settling, (await check.StorefrontCheckout.SingleAsync(c => c.Id == recent.Id)).Status);
+            Assert.Equal([stuck.Id.ToString()], await check.Order.Select(o => o.ExternalReference!).ToListAsync());
+        }
+
+        [Theory]
+        [InlineData(null, 10)]
+        [InlineData("25", 25)]
+        [InlineData("0", 10)]
+        public void TheSettlementSweep_WaitsTheConfiguredMinutes(string? configured, int expected)
+        {
+            var configuration = new ConfigurationBuilder().AddInMemoryCollection(
+                new Dictionary<string, string?> { ["Storefront:Checkout:SettleSweepMinutes"] = configured }).Build();
+
+            var sweep = new StorefrontModule.Application.Workers.StorefrontSettlementSweep(
+                Mock.Of<Microsoft.Extensions.DependencyInjection.IServiceScopeFactory>(), Mock.Of<EvangelionERPV2.Shared.Utils.IDistributedLease>(), configuration);
+
+            Assert.Equal(TimeSpan.FromMinutes(expected), sweep.StuckAfter);
         }
 
         [Fact]

@@ -28,22 +28,37 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
         public static TimeSpan SettleRetryDelay(int attempts) => TimeSpan.FromMinutes(attempts);
 
         private readonly AppDbContext _context;
+        private readonly IConfiguration _configuration;
         private readonly IOrderService<Order> _orderService;
         private readonly TimeProvider _clock;
         private readonly Guid? _platformEnterpriseId;
         private readonly StorefrontInstallments _installments;
+        private readonly IStripeCheckoutProvider? _stripeCheckout;
+        private readonly bool _stripeCheckoutEnabled;
+        private readonly bool _stripeTestWithoutConnectTransfers;
+        private readonly string? _stripeSiteUrl;
 
-        public StorefrontCheckoutService(AppDbContext context, IOrderService<Order> orderService, IConfiguration configuration, TimeProvider? clock = null)
+        public StorefrontCheckoutService(AppDbContext context, IOrderService<Order> orderService, IConfiguration configuration, TimeProvider? clock = null, IStripeCheckoutProvider? stripeCheckout = null)
         {
             _context = context;
+            _configuration = configuration;
             _orderService = orderService;
             _clock = clock ?? TimeProvider.System;
             _platformEnterpriseId = Guid.TryParse(configuration["Storefront:PlatformEnterpriseId"], out var platform) ? platform : null;
             SimulationEnabled = bool.TryParse(configuration["Storefront:SimulatePayments"], out var simulate) && simulate;
+            _stripeCheckoutEnabled = bool.TryParse(configuration["Storefront:Checkout:StripeTest:Enabled"], out var stripeEnabled) && stripeEnabled;
+            _stripeTestWithoutConnectTransfers = bool.TryParse(configuration["Storefront:Checkout:StripeTest:SkipConnectTransfers"], out var skipTransfers) && skipTransfers;
+            if (_stripeTestWithoutConnectTransfers &&
+                !string.Equals(configuration["ASPNETCORE_ENVIRONMENT"], "Development", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Skipping Stripe Connect transfers is only allowed in Development.");
+            _stripeSiteUrl = configuration["Storefront:Checkout:StripeTest:SiteUrl"];
+            _stripeCheckout = stripeCheckout;
             _installments = new StorefrontInstallments(configuration);
         }
 
         public bool SimulationEnabled { get; }
+
+        public bool PaymentsAvailable => SimulationEnabled || (_stripeCheckoutEnabled && _stripeCheckout is not null);
 
         private DateTime Now => _clock.GetUtcNow().UtcDateTime;
 
@@ -125,13 +140,32 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
             return new StorefrontQuoteDTO(stores, stores.Sum(s => s.Subtotal), stores.Sum(s => s.Shipping), total, _installments.Plans(total));
         }
 
+        private async Task EnsureStoreConnectAccountsAsync(StorefrontQuoteDTO quote)
+        {
+            // Local Stripe test checkouts can exercise embedded card payment and order creation without
+            // seller onboarding. The test-mode Stripe key is enforced by StripeCheckoutProvider; these
+            // checkouts are marked simulated so settlement never attempts a real seller transfer.
+            if (_stripeTestWithoutConnectTransfers) return;
+
+            var ids = quote.Stores.Where(store => store.Subtotal + store.Shipping > 0)
+                .Select(store => store.EnterpriseId).Where(id => id.HasValue).Select(id => id!.Value).Distinct().ToList();
+            if (ids.Count == 0) throw new InvalidOperationException("No payable stores were found for this checkout.");
+            var connected = await _context.Enterprise.AsNoTracking()
+                .Where(enterprise => ids.Contains(enterprise.Id))
+                .Select(enterprise => new { enterprise.Id, enterprise.StripeConnectedAccountId })
+                .ToListAsync();
+            if (connected.Count != ids.Count || connected.Any(store => string.IsNullOrWhiteSpace(store.StripeConnectedAccountId)))
+                throw new InvalidOperationException("Every store in this checkout must have a connected Stripe account.");
+            await _stripeCheckout!.ValidateConnectedAccountsAsync(connected.Select(store => store.StripeConnectedAccountId!).ToList(), CancellationToken.None);
+        }
+
         /// <summary>
         /// Re-prices in the ERP; a quote with an issue, or one that moved from what the shopper saw, is
         /// handed back instead of charged (spec D7, §11.13).
         /// </summary>
         public async Task<StorefrontCheckoutResultDTO> CreateAsync(StorefrontCheckoutRequestDTO request)
         {
-            if (!SimulationEnabled)
+            if (!PaymentsAvailable)
                 throw new InvalidOperationException("No payment provider is connected yet.");
 
             await ExpireAbandonedAsync();
@@ -147,6 +181,15 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                 : null;
             if (request.PaymentMethod == StorefrontPaymentMethod.Card ? plan == null : request.Installments != 1)
                 return new StorefrontCheckoutResultDTO(null, quote);
+
+            if (_stripeCheckoutEnabled)
+            {
+                if (_stripeCheckout is null || !Uri.TryCreate(_stripeSiteUrl, UriKind.Absolute, out var siteUri) ||
+                    (siteUri.Scheme != Uri.UriSchemeHttps && !(siteUri.Scheme == Uri.UriSchemeHttp && siteUri.IsLoopback &&
+                        string.Equals(_configuration["ASPNETCORE_ENVIRONMENT"], "Development", StringComparison.OrdinalIgnoreCase))) )
+                    throw new InvalidOperationException("Stripe Checkout return URL must use HTTPS (or local HTTP during development).");
+                await EnsureStoreConnectAccountsAsync(quote);
+            }
 
             var now = Now;
             var checkout = new StorefrontCheckout
@@ -165,7 +208,7 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                 QuoteJson = JsonSerializer.Serialize(quote),
                 CustomerJson = JsonSerializer.Serialize(request.Customer),
                 AddressJson = JsonSerializer.Serialize(request.Address),
-                Simulated = true,
+                Simulated = !_stripeCheckoutEnabled || _stripeTestWithoutConnectTransfers,
                 CreatedAt = now,
                 IsActive = true
             };
@@ -175,6 +218,29 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
 
             _context.StorefrontCheckout.Add(checkout);
             await _context.SaveChangesAsync();
+
+            if (_stripeCheckoutEnabled)
+            {
+                var stripeCustomerId = request.ShopperId is { } shopperId
+                    ? await _context.StorefrontPaymentProfile.AsNoTracking()
+                        .Where(profile => profile.ShopperId == shopperId && !profile.IsDeleting)
+                        .Select(profile => profile.StripeCustomerId).SingleOrDefaultAsync()
+                    : null;
+                var deletingProfile = request.ShopperId is { } deletingShopperId && await _context.StorefrontPaymentProfile
+                    .AnyAsync(profile => profile.ShopperId == deletingShopperId && profile.IsDeleting);
+                if (deletingProfile) throw new InvalidOperationException("Saved payment account cleanup is in progress.");
+                var session = await _stripeCheckout!.CreateSessionAsync(checkout, quote, _stripeSiteUrl!, stripeCustomerId, CancellationToken.None);
+                checkout.StripeCheckoutSessionId = session.Id;
+                checkout.StripePaymentIntentId = session.PaymentIntentId;
+                checkout.StripePaymentStatus = session.PaymentStatus;
+                await _context.SaveChangesAsync();
+                return new StorefrontCheckoutResultDTO(ToDto(checkout) with
+                {
+                    PaymentUrl = session.Url,
+                    PaymentClientSecret = session.ClientSecret,
+                    PaymentPublishableKey = _configuration["Storefront:SavedCards:StripeTest:PublishableKey"]
+                }, null);
+            }
 
             return new StorefrontCheckoutResultDTO(ToDto(checkout), null);
         }
@@ -192,10 +258,36 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
             return ToDto(await ExpireAsync(checkout));
         }
 
+        public async Task<int> RetryStuckSettlementsAsync(TimeSpan olderThan, CancellationToken cancellationToken)
+        {
+            var cutoff = Now - olderThan;
+            var stuck = await _context.StorefrontCheckout.AsNoTracking()
+                .Where(c => c.Status == (int)StorefrontCheckoutStatus.Settling && c.SettleAttempts < MaxSettleAttempts &&
+                    (c.UpdatedAt ?? c.CreatedAt) <= cutoff)
+                .OrderBy(c => c.UpdatedAt ?? c.CreatedAt)
+                .Select(c => c.Id)
+                .Take(50)
+                .ToListAsync(cancellationToken);
+            foreach (var id in stuck)
+            {
+                try
+                {
+                    await SettleAsync(id, refundLastStore: false);
+                }
+                catch (Exception exception)
+                {
+                    Log.Logger.Error(exception, "Limen checkout [{CheckoutId}] is still Settling after the sweep retried it", id);
+                    _context.ChangeTracker.Clear();
+                }
+            }
+            return stuck.Count;
+        }
+
         public async Task<StorefrontCheckoutDTO?> RenewPixAsync(Guid id)
         {
             var checkout = await _context.StorefrontCheckout.FirstOrDefaultAsync(c => c.Id == id);
-            if (checkout == null || checkout.PaymentMethod != (int)StorefrontPaymentMethod.Pix ||
+            if (checkout == null || !checkout.Simulated || !string.IsNullOrWhiteSpace(checkout.StripeCheckoutSessionId) ||
+                checkout.PaymentMethod != (int)StorefrontPaymentMethod.Pix ||
                 checkout.Status is (int)StorefrontCheckoutStatus.Paid or (int)StorefrontCheckoutStatus.Settling)
                 return null;
 
@@ -212,7 +304,7 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                 return null;
 
             var checkout = await _context.StorefrontCheckout.FirstOrDefaultAsync(c => c.Id == id);
-            if (checkout == null)
+            if (checkout == null || !checkout.Simulated || !string.IsNullOrWhiteSpace(checkout.StripeCheckoutSessionId))
                 return null;
 
             checkout = await ExpireAsync(checkout);
@@ -260,6 +352,32 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
         /// </summary>
         private async Task<StorefrontCheckout> SettleAsync(Guid id, bool refundLastStore)
         {
+            try
+            {
+                return await SettleOnceAsync(id, refundLastStore);
+            }
+            catch
+            {
+                _context.ChangeTracker.Clear();
+                var now = Now;
+                await _context.StorefrontCheckout.Where(c => c.Id == id).ExecuteUpdateAsync(set => set
+                    .SetProperty(c => c.SettleAttempts, c => c.SettleAttempts + 1)
+                    .SetProperty(c => c.UpdatedAt, now));
+                var failed = await _context.StorefrontCheckout.AsNoTracking().FirstAsync(c => c.Id == id);
+                if (failed.SettleAttempts == MaxSettleAttempts)
+                {
+                    var outcomes = Read<List<StorefrontOutcomeDTO>>(failed.OutcomesJson);
+                    var pending = Read<StorefrontQuoteDTO>(failed.QuoteJson).Stores
+                        .Where(store => store.Slug != "" && store.Subtotal > 0 && outcomes.All(o => o.Slug != store.Slug))
+                        .Select(store => store.Name).ToList();
+                    await NotifyPlatformAsync(failed, pending);
+                }
+                throw;
+            }
+        }
+
+        private async Task<StorefrontCheckout> SettleOnceAsync(Guid id, bool refundLastStore)
+        {
             var checkout = await _context.StorefrontCheckout.AsNoTracking().FirstAsync(c => c.Id == id);
             var quote = Read<StorefrontQuoteDTO>(checkout.QuoteJson);
             var outcomes = Read<List<StorefrontOutcomeDTO>>(checkout.OutcomesJson);
@@ -272,6 +390,9 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
 
                 if (await SettleStoreAsync(checkout, stores[index], forceRefund: refundLastStore && index == stores.Count - 1) is not { } outcome)
                     continue;
+
+                if (!checkout.Simulated)
+                    await EnsureStorePaymentAsync(checkout, stores, index, outcome);
 
                 outcomes.Add(outcome);
                 await SaveCheckoutAsync(id, row => row.OutcomesJson = JsonSerializer.Serialize(outcomes));
@@ -292,12 +413,205 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
             return settled;
         }
 
+        /// <summary>
+        /// Splits <paramref name="totalMinor"/> by <paramref name="weights"/> in cents: each part is floored and the last
+        /// takes the remainder, so the parts always add up to the total.
+        /// </summary>
+        public static long[] AllocateMinor(long totalMinor, IReadOnlyList<long> weights)
+        {
+            var weightSum = weights.Sum();
+            if (totalMinor < 0 || weights.Count == 0 || weights.Any(weight => weight < 0) || weightSum <= 0)
+                throw new ArgumentException("An allocation needs a non-negative total and positive weights.");
+            var parts = new long[weights.Count];
+            for (var index = 0; index < parts.Length - 1; index++)
+                parts[index] = (long)((Int128)totalMinor * weights[index] / weightSum);
+            parts[^1] = totalMinor - parts[..^1].Sum();
+            if (parts.Sum() != totalMinor || parts[^1] < 0)
+                throw new InvalidOperationException("Store allocation did not add up to the charge.");
+            return parts;
+        }
+
+        /// <summary>
+        /// Each store gets its (Subtotal + Shipping) share of what the shopper paid, installment interest included,
+        /// and bears the same share of the Stripe fee on transfer. A refund returns the whole share.
+        /// </summary>
+        private async Task EnsureStorePaymentAsync(StorefrontCheckout checkout, IReadOnlyList<StorefrontQuoteStoreDTO> stores, int index,
+            StorefrontOutcomeDTO outcome)
+        {
+            if (_stripeCheckout is null || string.IsNullOrWhiteSpace(checkout.StripePaymentIntentId) || stores[index].EnterpriseId is not { } enterpriseId)
+                throw new InvalidOperationException("Verified Stripe payment or store identity is missing.");
+            var weights = stores.Select(store => StripeCheckoutProvider.ToMinor(store.Subtotal + store.Shipping)).ToList();
+            var share = AllocateMinor(StripeCheckoutProvider.ToMinor(checkout.TotalWithInterest ?? checkout.TotalValue), weights)[index];
+            if (outcome.Outcome == StorefrontOutcomeKind.RefundedOutOfStock)
+            {
+                if (await _context.StorefrontPaymentRefunds.AnyAsync(row => row.CheckoutId == checkout.Id && row.EnterpriseId == enterpriseId)) return;
+                var refund = await _stripeCheckout.CreateRefundAsync(checkout.Id, enterpriseId, checkout.StripePaymentIntentId, share, CancellationToken.None);
+                await AddOnceAsync(_context.StorefrontPaymentRefunds, new StorefrontPaymentRefund
+                {
+                    Id = Guid.NewGuid(), CheckoutId = checkout.Id, EnterpriseId = enterpriseId,
+                    StripeRefundId = refund.Id, Status = refund.Status, AmountMinor = share, CreatedAt = Now
+                }, row => row.CheckoutId == checkout.Id && row.EnterpriseId == enterpriseId);
+                return;
+            }
+
+            if (await _context.StorefrontPaymentTransfers.AnyAsync(row => row.CheckoutId == checkout.Id && row.EnterpriseId == enterpriseId)) return;
+            var destination = await _context.Enterprise.AsNoTracking()
+                .Where(row => row.Id == enterpriseId)
+                .Select(row => row.StripeConnectedAccountId)
+                .SingleOrDefaultAsync();
+            if (string.IsNullOrWhiteSpace(destination)) throw new InvalidOperationException("Store has no connected Stripe account for transfer.");
+            var fee = await _stripeCheckout.GetChargeFeeAsync(checkout.StripePaymentIntentId, CancellationToken.None);
+            var amountMinor = Math.Max(0, share - AllocateMinor(fee, weights)[index]);
+            if (amountMinor == 0)
+                Log.Logger.Warning("Limen checkout [{CheckoutId}]: the Stripe fee share covers all of enterprise [{EnterpriseId}]'s share; " +
+                    "no transfer, the platform absorbs the excess fee", checkout.Id, enterpriseId);
+            var transferId = amountMinor == 0 ? "" : await _stripeCheckout.CreateTransferAsync(checkout.Id, enterpriseId, destination,
+                checkout.StripePaymentIntentId, amountMinor, CancellationToken.None);
+            await AddOnceAsync(_context.StorefrontPaymentTransfers, new StorefrontPaymentTransfer
+            {
+                Id = Guid.NewGuid(), CheckoutId = checkout.Id, EnterpriseId = enterpriseId,
+                StripeConnectedAccountId = destination, StripeTransferId = transferId,
+                AmountMinor = amountMinor, CreatedAt = Now
+            }, row => row.CheckoutId == checkout.Id && row.EnterpriseId == enterpriseId);
+        }
+
+        /// <summary>False when a unique index says the row is already there — another delivery or settler won.</summary>
+        private async Task<bool> AddOnceAsync<T>(DbSet<T> set, T row, System.Linq.Expressions.Expression<Func<T, bool>> existing,
+            CancellationToken cancellationToken = default) where T : class
+        {
+            set.Add(row);
+            try
+            {
+                await _context.SaveChangesAsync(cancellationToken);
+                return true;
+            }
+            catch (DbUpdateException)
+            {
+                _context.Entry(row).State = EntityState.Detached;
+                if (await set.AnyAsync(existing, cancellationToken)) return false;
+                throw;
+            }
+        }
+
+        public async Task HandleStripeWebhookAsync(string payload, string signature, CancellationToken cancellationToken)
+        {
+            if (_stripeCheckout is null) throw new InvalidOperationException("Stripe Checkout provider is unavailable.");
+            var webhook = await _stripeCheckout.VerifyWebhookAsync(payload, signature, cancellationToken);
+            Guid? settle;
+            await using (var transaction = await _context.Database.BeginTransactionAsync(cancellationToken))
+            {
+                var recorded = await AddOnceAsync(_context.StorefrontStripeWebhookEvents, new StorefrontStripeWebhookEvent
+                {
+                    Id = Guid.NewGuid(), StripeEventId = webhook.EventId,
+                    StripeCheckoutSessionId = webhook.SessionId ?? webhook.Refund?.Id ?? "",
+                    Type = webhook.Type.Length > 40 ? webhook.Type[..40] : webhook.Type, ProcessedAt = Now, CreatedAt = Now
+                }, item => item.StripeEventId == webhook.EventId, cancellationToken);
+                if (!recorded) return;
+
+                settle = webhook.Refund is { } refund
+                    ? await ApplyRefundWebhookAsync(refund, cancellationToken)
+                    : await ApplyCheckoutSessionWebhookAsync(webhook, cancellationToken);
+                await _context.SaveChangesAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+            }
+
+            if (settle is not { } checkoutId) return;
+            try
+            {
+                await SettleAsync(checkoutId, refundLastStore: false);
+            }
+            catch
+            {
+                _context.ChangeTracker.Clear();
+                await _context.StorefrontStripeWebhookEvents.Where(item => item.StripeEventId == webhook.EventId)
+                    .ExecuteDeleteAsync(CancellationToken.None);
+                throw;
+            }
+        }
+
+        /// <summary>The checkout to settle once the event is committed, or null.</summary>
+        private async Task<Guid?> ApplyCheckoutSessionWebhookAsync(StripeCheckoutWebhookSnapshot webhook, CancellationToken cancellationToken)
+        {
+            if (webhook.SessionId is null || webhook.Mode != "payment" || !Guid.TryParse(webhook.CheckoutId, out var metadataCheckoutId))
+            {
+                Log.Logger.Information("Stripe event [{EventId}] {Type} is not a Limen checkout; recorded and ignored", webhook.EventId, webhook.Type);
+                return null;
+            }
+
+            var checkout = await _context.StorefrontCheckout.SingleOrDefaultAsync(
+                item => item.StripeCheckoutSessionId == webhook.SessionId, cancellationToken);
+            if (checkout is null)
+            {
+                Log.Logger.Warning("Stripe event [{EventId}] names Checkout Session [{SessionId}] that this ERP never created; recorded and ignored",
+                    webhook.EventId, webhook.SessionId);
+                return null;
+            }
+            if (metadataCheckoutId != checkout.Id ||
+                !string.Equals(webhook.Currency, "brl", StringComparison.OrdinalIgnoreCase) ||
+                webhook.AmountTotal != StripeCheckoutProvider.ToMinor(checkout.TotalWithInterest ?? checkout.TotalValue))
+                throw new InvalidOperationException("Stripe Checkout Session metadata, currency, or amount did not match the ERP checkout.");
+            if (checkout.StripePaymentIntentId is not null && webhook.PaymentIntentId is not null && checkout.StripePaymentIntentId != webhook.PaymentIntentId)
+                throw new InvalidOperationException("Stripe Checkout Session does not match the persisted payment state.");
+
+            checkout.StripePaymentIntentId ??= webhook.PaymentIntentId;
+            checkout.StripePaymentStatus = webhook.PaymentStatus;
+            if (webhook.Type is "checkout.session.completed" or "checkout.session.async_payment_succeeded" && webhook.PaymentStatus == "paid")
+            {
+                if (string.IsNullOrWhiteSpace(checkout.StripePaymentIntentId)) throw new InvalidOperationException("Paid Stripe checkout has no PaymentIntent.");
+                if (checkout.Status == (int)StorefrontCheckoutStatus.Paid) return null;
+                checkout.PaidAt ??= Now;
+                checkout.Status = (int)StorefrontCheckoutStatus.Settling;
+                return checkout.Id;
+            }
+            if (checkout.Status == (int)StorefrontCheckoutStatus.AwaitingPayment && webhook.Type == "checkout.session.expired")
+                checkout.Status = (int)StorefrontCheckoutStatus.Expired;
+            else if (checkout.Status == (int)StorefrontCheckoutStatus.AwaitingPayment && webhook.Type == "checkout.session.async_payment_failed")
+            {
+                checkout.Status = (int)StorefrontCheckoutStatus.Declined;
+                checkout.DeclineCode = "payment_failed";
+            }
+            return null;
+        }
+
+        private async Task<Guid?> ApplyRefundWebhookAsync(StripeRefundSnapshot refund, CancellationToken cancellationToken)
+        {
+            var row = await _context.StorefrontPaymentRefunds.SingleOrDefaultAsync(item => item.StripeRefundId == refund.Id, cancellationToken);
+            if (row is null)
+            {
+                if (Guid.TryParse(refund.CheckoutId, out var checkoutId) &&
+                    await _context.StorefrontCheckout.AnyAsync(item => item.Id == checkoutId, cancellationToken))
+                    throw new InvalidOperationException("Stripe refund update arrived before the refund was recorded.");
+                Log.Logger.Information("Stripe refund [{RefundId}] is not a Limen store refund; recorded and ignored", refund.Id);
+                return null;
+            }
+
+            var settled = row.Status is "succeeded" or "failed" or "canceled";
+            if (row.Status == refund.Status || (settled && refund.Status is "pending" or "requires_action")) return null;
+            row.Status = refund.Status;
+            row.UpdatedAt = Now;
+            if (refund.Status is "failed" or "canceled")
+            {
+                Log.Logger.Error("Limen refund [{RefundId}] of checkout [{CheckoutId}] for enterprise [{EnterpriseId}] {Status}",
+                    row.StripeRefundId, row.CheckoutId, row.EnterpriseId, refund.Status);
+                await AlertPlatformAsync("Estorno da Limen não concluído",
+                    $"O estorno {row.StripeRefundId} da compra {row.CheckoutId} (loja {row.EnterpriseId}, {row.AmountMinor / 100m:0.00}) " +
+                    $"ficou como {refund.Status} na Stripe. Estorne o valor manualmente.");
+            }
+            return null;
+        }
+
         /// <summary>The platform's bell: a paid checkout whose orders still could not be created.</summary>
         private async Task NotifyPlatformAsync(StorefrontCheckout checkout, IReadOnlyList<string> stores)
         {
             Log.Logger.Error("Limen checkout [{CheckoutId}] is paid but the orders of {Stores} failed {Attempts} times",
                 checkout.Id, string.Join(", ", stores), checkout.SettleAttempts);
+            await AlertPlatformAsync("Compra paga sem pedido na Limen",
+                $"A compra {checkout.Id} foi paga, mas o pedido de {string.Join(", ", stores)} falhou {checkout.SettleAttempts} vezes. " +
+                "Verifique o registro de erros e crie o pedido ou estorne o valor da loja.");
+        }
 
+        private async Task AlertPlatformAsync(string title, string body)
+        {
             if (_platformEnterpriseId is not { } platform)
                 return;
 
@@ -312,9 +626,8 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
             {
                 Id = Guid.NewGuid(),
                 EnterpriseId = platform,
-                Title = "Compra paga sem pedido na Limen",
-                Body = $"A compra {checkout.Id} foi paga, mas o pedido de {string.Join(", ", stores)} falhou {checkout.SettleAttempts} vezes. " +
-                       "Verifique o registro de erros e crie o pedido ou estorne o valor da loja.",
+                Title = title,
+                Body = body,
                 Severity = EnumNotificationSeverity.Critical,
                 CreatedByUserId = author.Value,
                 CreatedAt = Now,
@@ -487,7 +800,8 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
             var cutoff = Now - AbandonedAfter;
             var now = Now;
             return _context.StorefrontCheckout
-                .Where(c => c.Status == (int)StorefrontCheckoutStatus.AwaitingPayment && c.CreatedAt < cutoff)
+                .Where(c => c.Status == (int)StorefrontCheckoutStatus.AwaitingPayment &&
+                    c.StripeCheckoutSessionId == null && c.CreatedAt < cutoff)
                 .ExecuteUpdateAsync(set => set
                     .SetProperty(c => c.Status, (int)StorefrontCheckoutStatus.Expired)
                     .SetProperty(c => c.UpdatedAt, now));
@@ -800,20 +1114,29 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
         private static StorefrontOutcomeDTO Outcome(StorefrontQuoteStoreDTO store, StorefrontOutcomeKind kind, string? orderNumber, string contactEmail) =>
             new(store.Slug, store.Name, kind, orderNumber, store.Subtotal + store.Shipping, store.DeliveryDaysMin, store.DeliveryDaysMax, contactEmail, store.Lines);
 
-        private StorefrontCheckoutDTO ToDto(StorefrontCheckout checkout) => new(
+        private StorefrontCheckoutDTO ToDto(StorefrontCheckout checkout)
+        {
+            // In the local Stripe sandbox, Simulated remains true internally to prevent Connect
+            // transfers. A Stripe session is still a real provider checkout and must be rendered
+            // as such by Limen, so expose it as non-simulated in the checkout DTO.
+            var hasStripeCheckout = !string.IsNullOrWhiteSpace(checkout.StripeCheckoutSessionId);
+            var simulated = checkout.Simulated && !hasStripeCheckout;
+            return new StorefrontCheckoutDTO(
             checkout.Id,
             (StorefrontCheckoutStatus)checkout.Status,
             (StorefrontPaymentMethod)checkout.PaymentMethod,
-            checkout.TotalValue,
+            simulated ? checkout.TotalValue : checkout.TotalWithInterest ?? checkout.TotalValue,
             checkout.Email,
             checkout.CreatedAt,
             checkout.PixCode == null ? null : new StorefrontPixDTO(checkout.PixCode, checkout.PixExpiresAt ?? checkout.CreatedAt),
             checkout.DeclineCode,
             Read<StorefrontQuoteDTO>(checkout.QuoteJson),
             Read<List<StorefrontOutcomeDTO>>(checkout.OutcomesJson),
-            checkout.Simulated,
+            simulated,
             Read<StorefrontCustomerDTO>(checkout.CustomerJson).FullName,
-            InstallmentOf(checkout));
+            InstallmentOf(checkout),
+            PaymentPublishableKey: _configuration["Storefront:SavedCards:StripeTest:PublishableKey"]);
+        }
 
         /// <summary>The card plan the shopper chose; null for Pix.</summary>
         private static StorefrontInstallmentDTO? InstallmentOf(StorefrontCheckout checkout) =>

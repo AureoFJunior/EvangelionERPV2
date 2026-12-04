@@ -1,0 +1,424 @@
+using System.Security.Cryptography;
+using System.Text;
+using Amazon.SecretsManager;
+using Amazon.SecretsManager.Model;
+using EvangelionERPV2.Shared.Entities;
+using EvangelionERPV2.Shared.Utils;
+using EvangelionERPV2.StorefrontModule.Application.Services;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Moq;
+using Stripe;
+using Stripe.Checkout;
+
+namespace EvangelionERPV2.StorefrontModule.Test;
+
+public sealed class SaasBillingServiceTests : IDisposable
+{
+    private const string WebhookSecret = "whsec_saas-test-secret";
+    private readonly StorefrontTestContext _db = new();
+    private readonly string _secretName = $"saas-webhook-{Guid.NewGuid():N}";
+
+    public void Dispose() => _db.Dispose();
+
+    private readonly Mock<IStripeClient> _stripe = new(MockBehavior.Strict);
+
+    private SaasBillingService Service(string? publishableKey = "pk_test_saas", bool enabled = true, string? monthly = "9900")
+    {
+        var secrets = new Mock<IAmazonSecretsManager>();
+        secrets.Setup(client => client.GetSecretValueAsync(It.Is<GetSecretValueRequest>(request => request.SecretId == _secretName),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GetSecretValueResponse { SecretString = WebhookSecret });
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Stripe:SaasBilling:WebhookSecretName"] = _secretName,
+            ["Stripe:SaasBilling:Enabled"] = enabled.ToString(),
+            ["Stripe:SaasBilling:MonthlyAmountMinor"] = monthly,
+            ["Stripe:SaasBilling:AnnualAmountMinor"] = "99000",
+            ["Stripe:SaasBilling:ReturnUrl"] = "https://erp.example/billing",
+            ["Stripe:SaasBilling:PublishableKey"] = publishableKey,
+            ["Storefront:SavedCards:StripeTest:PublishableKey"] = "pk_test_storefront"
+        }).Build();
+        return new SaasBillingService(_db.CreateContext(), new AWSKMSKeyProvider(secrets.Object, configuration), configuration, _stripe.Object);
+    }
+
+    private static string Sign(string payload)
+    {
+        var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var signature = Convert.ToHexStringLower(HMACSHA256.HashData(Encoding.UTF8.GetBytes(WebhookSecret),
+            Encoding.UTF8.GetBytes($"{timestamp}.{payload}")));
+        return $"t={timestamp},v1={signature}";
+    }
+
+    private static string SubscriptionEvent(string eventId, string type, long created, string status, string customerId = "cus_saas",
+        bool cancelAtPeriodEnd = false) => """
+        {"id":"EVT","object":"event","api_version":"2020-08-27","created":CREATED,"type":"TYPE","request":null,
+         "data":{"object":{"id":"sub_saas","object":"subscription","customer":"CUSTOMER","status":"STATUS",
+         "cancel_at_period_end":CANCEL,"items":{"object":"list","data":[]}}}}
+        """.Replace("EVT", eventId).Replace("CREATED", created.ToString()).Replace("TYPE", type)
+        .Replace("CUSTOMER", customerId).Replace("STATUS", status).Replace("CANCEL", cancelAtPeriodEnd ? "true" : "false");
+
+    private async Task<Enterprise> SeedEnterpriseAsync(string? status = null)
+    {
+        var enterprise = new Enterprise
+        {
+            Id = Guid.NewGuid(), Name = "Tenant", Email = "t@example.com", IsActive = true,
+            SaasStripeCustomerId = "cus_saas", SaasStripeSubscriptionId = "sub_saas", SaasSubscriptionStatus = status
+        };
+        await _db.SeedAsync(enterprise);
+        return enterprise;
+    }
+
+    private async Task<Enterprise> ReloadAsync(Guid id)
+    {
+        using var context = _db.CreateContext();
+        return await context.Enterprise.IgnoreQueryFilters().AsNoTracking().SingleAsync(row => row.Id == id);
+    }
+
+    [Fact]
+    public async Task Webhook_AcceptsValidSignatureWhenEventApiVersionDiffersFromSdk()
+    {
+        var enterprise = await SeedEnterpriseAsync();
+        var payload = SubscriptionEvent("evt_saas_1", "customer.subscription.updated", 1_800_000_000, "active");
+
+        await Service().HandleWebhookAsync(payload, Sign(payload), CancellationToken.None);
+
+        Assert.Equal("active", (await ReloadAsync(enterprise.Id)).SaasSubscriptionStatus);
+    }
+
+    private void StripeReturns<T>(HttpMethod method, string path, T result) where T : IStripeEntity =>
+        _stripe.Setup(client => client.RequestAsync<T>(method, path, It.IsAny<BaseOptions>(), It.IsAny<RequestOptions>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(result);
+
+    private static PaymentMethod Card(string id, string customerId) =>
+        new() { Id = id, Type = "card", CustomerId = customerId, Card = new PaymentMethodCard { Brand = "visa", Last4 = "4242" } };
+
+    [Fact]
+    public async Task Webhook_DuplicateDeliveryIsAcknowledgedWithoutReapplying()
+    {
+        var enterprise = await SeedEnterpriseAsync();
+        var payload = SubscriptionEvent("evt_saas_dup", "customer.subscription.updated", 1_800_000_000, "active");
+        await Service().HandleWebhookAsync(payload, Sign(payload), CancellationToken.None);
+        using (var context = _db.CreateContext())
+            await context.Enterprise.IgnoreQueryFilters().Where(row => row.Id == enterprise.Id)
+                .ExecuteUpdateAsync(set => set.SetProperty(row => row.SaasSubscriptionStatus, "changed-meanwhile"));
+
+        await Service().HandleWebhookAsync(payload, Sign(payload), CancellationToken.None);
+
+        Assert.Equal("changed-meanwhile", (await ReloadAsync(enterprise.Id)).SaasSubscriptionStatus);
+        using var check = _db.CreateContext();
+        Assert.Equal(1, await check.SaasStripeWebhookEvents.CountAsync(row => row.StripeEventId == "evt_saas_dup"));
+    }
+
+    [Fact]
+    public async Task Webhook_OlderEventArrivingLateDoesNotOverwriteNewerState()
+    {
+        var enterprise = await SeedEnterpriseAsync();
+        var newer = SubscriptionEvent("evt_saas_newer", "customer.subscription.updated", 1_800_000_200, "past_due");
+        var older = SubscriptionEvent("evt_saas_older", "customer.subscription.updated", 1_800_000_100, "active");
+
+        await Service().HandleWebhookAsync(newer, Sign(newer), CancellationToken.None);
+        await Service().HandleWebhookAsync(older, Sign(older), CancellationToken.None);
+
+        Assert.Equal("past_due", (await ReloadAsync(enterprise.Id)).SaasSubscriptionStatus);
+    }
+
+    [Fact]
+    public async Task Webhook_SubscriptionDeletedMarksEnterpriseCanceled()
+    {
+        var enterprise = await SeedEnterpriseAsync("active");
+        var payload = SubscriptionEvent("evt_saas_deleted", "customer.subscription.deleted", 1_800_000_000, "active");
+
+        await Service().HandleWebhookAsync(payload, Sign(payload), CancellationToken.None);
+
+        Assert.Equal("canceled", (await ReloadAsync(enterprise.Id)).SaasSubscriptionStatus);
+    }
+
+    [Fact]
+    public async Task UpdateCancellation_SchedulesCancelAtPeriodEnd()
+    {
+        var enterprise = await SeedEnterpriseAsync("active");
+        var periodEnd = new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        StripeReturns(HttpMethod.Get, "/v1/subscriptions/sub_saas", new Subscription { Id = "sub_saas", CustomerId = "cus_saas", Status = "active" });
+        StripeReturns(HttpMethod.Post, "/v1/subscriptions/sub_saas", new Subscription
+        {
+            Id = "sub_saas", CustomerId = "cus_saas", Status = "active", CancelAtPeriodEnd = true,
+            Items = new StripeList<SubscriptionItem> { Data = [new SubscriptionItem { CurrentPeriodEnd = periodEnd }] }
+        });
+
+        await Service().UpdateSubscriptionCancellationAsync(enterprise.Id, true, CancellationToken.None);
+
+        var saved = await ReloadAsync(enterprise.Id);
+        Assert.True(saved.SaasSubscriptionCancelAtPeriodEnd);
+        Assert.Equal(periodEnd, saved.SaasSubscriptionPeriodEndUtc);
+    }
+
+    [Fact]
+    public async Task UpdateCancellation_RefusesSubscriptionOfAnotherCustomer()
+    {
+        var enterprise = await SeedEnterpriseAsync("active");
+        StripeReturns(HttpMethod.Get, "/v1/subscriptions/sub_saas", new Subscription { Id = "sub_saas", CustomerId = "cus_other", Status = "active" });
+
+        await Assert.ThrowsAsync<SaasBillingConflictException>(() =>
+            Service().UpdateSubscriptionCancellationAsync(enterprise.Id, true, CancellationToken.None));
+
+        _stripe.Verify(client => client.RequestAsync<Subscription>(HttpMethod.Post, It.IsAny<string>(), It.IsAny<BaseOptions>(),
+            It.IsAny<RequestOptions>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task RemoveCard_RefusesTheLastCardOfAnActiveSubscription()
+    {
+        var enterprise = await SeedEnterpriseAsync("active");
+        StripeReturns(HttpMethod.Get, "/v1/payment_methods/pm_only", Card("pm_only", "cus_saas"));
+        StripeReturns(HttpMethod.Get, "/v1/customers/cus_saas", new Stripe.Customer { Id = "cus_saas" });
+        StripeReturns(HttpMethod.Get, "/v1/subscriptions/sub_saas", new Subscription { Id = "sub_saas", CustomerId = "cus_saas", Status = "active" });
+        StripeReturns(HttpMethod.Get, "/v1/payment_methods", new StripeList<PaymentMethod> { Data = [Card("pm_only", "cus_saas")] });
+
+        var error = await Assert.ThrowsAsync<SaasBillingConflictException>(() =>
+            Service().RemovePaymentMethodAsync(enterprise.Id, "pm_only", CancellationToken.None));
+
+        Assert.Contains("last card", error.Message);
+    }
+
+    [Fact]
+    public async Task RemoveCard_RefusesACardOfAnotherEnterprise()
+    {
+        var enterprise = await SeedEnterpriseAsync("active");
+        StripeReturns(HttpMethod.Get, "/v1/payment_methods/pm_foreign", Card("pm_foreign", "cus_other"));
+
+        await Assert.ThrowsAsync<SaasBillingConflictException>(() =>
+            Service().RemovePaymentMethodAsync(enterprise.Id, "pm_foreign", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task CardSetup_DoesNotBorrowTheStorefrontPublishableKey()
+    {
+        var enterprise = await SeedEnterpriseAsync("active");
+        StripeReturns(HttpMethod.Post, "/v1/checkout/sessions", new Session { Id = "cs_saas", ClientSecret = "cs_secret" });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Service(publishableKey: null).CreateCardSetupCheckoutAsync(enterprise.Id, CancellationToken.None));
+        Assert.Equal("pk_test_saas", (await Service().CreateCardSetupCheckoutAsync(enterprise.Id, CancellationToken.None)).PublishableKey);
+    }
+
+    private Func<BaseOptions?> Captures<T>(HttpMethod method, string path, T result) where T : IStripeEntity
+    {
+        BaseOptions? sent = null;
+        _stripe.Setup(client => client.RequestAsync<T>(method, path, It.IsAny<BaseOptions>(), It.IsAny<RequestOptions>(), It.IsAny<CancellationToken>()))
+            .Callback((HttpMethod _, string _, BaseOptions options, RequestOptions _, CancellationToken _) => sent = options)
+            .ReturnsAsync(result);
+        return () => sent;
+    }
+
+    private static PaymentMethod Card(string id, string customerId, string last4) =>
+        new() { Id = id, Type = "card", CustomerId = customerId, Card = new PaymentMethodCard { Brand = "visa", Last4 = last4, ExpMonth = 1, ExpYear = 2031 } };
+
+    [Fact]
+    public async Task Overview_ListsCards_AndFallsBackToTheSubscriptionsDefaultCard()
+    {
+        var enterprise = await SeedEnterpriseAsync("active");
+        StripeReturns(HttpMethod.Get, "/v1/customers/cus_saas", new Stripe.Customer { Id = "cus_saas", InvoiceSettings = new CustomerInvoiceSettings() });
+        StripeReturns(HttpMethod.Get, "/v1/subscriptions/sub_saas", new Subscription { Id = "sub_saas", DefaultPaymentMethodId = "pm_b" });
+        StripeReturns(HttpMethod.Get, "/v1/payment_methods",
+            new StripeList<PaymentMethod> { Data = [Card("pm_a", "cus_saas", "1111"), Card("pm_b", "cus_saas", "2222")] });
+
+        var overview = await Service().GetOverviewAsync(enterprise.Id, CancellationToken.None);
+
+        Assert.True(overview.Enabled);
+        Assert.Equal(("active", 9900L, 99000L), (overview.Status, overview.MonthlyAmountMinor!.Value, overview.AnnualAmountMinor!.Value));
+        Assert.Equal([("pm_a", "1111", false), ("pm_b", "2222", true)], overview.Cards.Select(card => (card.Id, card.Last4, card.IsDefault)));
+    }
+
+    [Fact]
+    public async Task Overview_WhenDisabled_ShowsNoCardsAndNeverCallsStripe()
+    {
+        var enterprise = await SeedEnterpriseAsync("active");
+
+        var overview = await Service(enabled: false).GetOverviewAsync(enterprise.Id, CancellationToken.None);
+
+        Assert.False(overview.Enabled);
+        Assert.Empty(overview.Cards);
+        _stripe.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task Checkout_CreatesTheStripeCustomerOnce_AndAsksForAMonthlyBrlSubscription()
+    {
+        var enterprise = new Enterprise { Id = Guid.NewGuid(), Name = "Tenant", Email = "t@example.com", IsActive = true };
+        await _db.SeedAsync(enterprise);
+        var customer = Captures(HttpMethod.Post, "/v1/customers", new Stripe.Customer { Id = "cus_new" });
+        var session = Captures(HttpMethod.Post, "/v1/checkout/sessions", new Session { Id = "cs_saas", ClientSecret = "cs_saas_secret" });
+
+        var checkout = await Service().CreateCheckoutAsync(enterprise.Id, "month", CancellationToken.None);
+
+        Assert.Equal(new SaasBillingCheckout("cs_saas_secret", "pk_test_saas"), checkout);
+        Assert.Equal(enterprise.Id.ToString(), Assert.IsType<CustomerCreateOptions>(customer()).Metadata["erp_enterprise_id"]);
+        var options = Assert.IsType<SessionCreateOptions>(session());
+        var price = Assert.Single(options.LineItems).PriceData;
+        Assert.Equal(("subscription", "cus_new", enterprise.Id.ToString(), "https://erp.example/billing?billing=complete"),
+            (options.Mode, options.Customer, options.ClientReferenceId, options.ReturnUrl));
+        Assert.Equal(("brl", 9900L, "month"), (price.Currency, price.UnitAmount!.Value, price.Recurring.Interval));
+        Assert.Equal("cus_new", (await ReloadAsync(enterprise.Id)).SaasStripeCustomerId);
+    }
+
+    [Theory]
+    [InlineData("week", null, typeof(ArgumentException))]
+    [InlineData("month", null, typeof(InvalidOperationException))]
+    [InlineData("month", "active", typeof(SaasBillingConflictException))]
+    [InlineData("month", "past_due", typeof(SaasBillingConflictException))]
+    public async Task Checkout_RefusesABadInterval_AMissingPrice_AndASecondSubscription(string interval, string? status, Type expected)
+    {
+        var enterprise = await SeedEnterpriseAsync(status);
+        var service = Service(monthly: status is null && interval == "month" ? null : "9900");
+
+        var error = await Record.ExceptionAsync(() => service.CreateCheckoutAsync(enterprise.Id, interval, CancellationToken.None));
+
+        Assert.IsType(expected, error);
+        _stripe.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task EveryManagementCall_RefusesWhileBillingIsDisabled()
+    {
+        var enterprise = await SeedEnterpriseAsync("active");
+        var service = Service(enabled: false);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateCheckoutAsync(enterprise.Id, "month", CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.CreateCardSetupCheckoutAsync(enterprise.Id, CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.SetDefaultPaymentMethodAsync(enterprise.Id, "pm_a", CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.RemovePaymentMethodAsync(enterprise.Id, "pm_a", CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.UpdateSubscriptionCancellationAsync(enterprise.Id, true, CancellationToken.None));
+        _stripe.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task SetDefaultCard_UpdatesTheCustomerAndTheSubscription()
+    {
+        var enterprise = await SeedEnterpriseAsync("active");
+        StripeReturns(HttpMethod.Get, "/v1/payment_methods/pm_b", Card("pm_b", "cus_saas", "2222"));
+        StripeReturns(HttpMethod.Get, "/v1/subscriptions/sub_saas", new Subscription { Id = "sub_saas", CustomerId = "cus_saas", Status = "active" });
+        var customer = Captures(HttpMethod.Post, "/v1/customers/cus_saas", new Stripe.Customer { Id = "cus_saas" });
+        var subscription = Captures(HttpMethod.Post, "/v1/subscriptions/sub_saas", new Subscription { Id = "sub_saas" });
+
+        await Service().SetDefaultPaymentMethodAsync(enterprise.Id, "pm_b", CancellationToken.None);
+
+        Assert.Equal("pm_b", Assert.IsType<CustomerUpdateOptions>(customer()).InvoiceSettings.DefaultPaymentMethod);
+        Assert.Equal("pm_b", Assert.IsType<SubscriptionUpdateOptions>(subscription()).DefaultPaymentMethod);
+    }
+
+    [Fact]
+    public async Task SetDefaultCard_RefusesACardOfAnotherCustomer_AndABlankId()
+    {
+        var enterprise = await SeedEnterpriseAsync("active");
+        StripeReturns(HttpMethod.Get, "/v1/payment_methods/pm_x", Card("pm_x", "cus_other", "9999"));
+
+        await Assert.ThrowsAsync<SaasBillingConflictException>(() => Service().SetDefaultPaymentMethodAsync(enterprise.Id, "pm_x", CancellationToken.None));
+        await Assert.ThrowsAsync<ArgumentException>(() => Service().SetDefaultPaymentMethodAsync(enterprise.Id, " ", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task RemoveCard_DetachesASpareCard_OfAnActiveSubscription()
+    {
+        var enterprise = await SeedEnterpriseAsync("active");
+        StripeReturns(HttpMethod.Get, "/v1/payment_methods/pm_a", Card("pm_a", "cus_saas", "1111"));
+        StripeReturns(HttpMethod.Get, "/v1/customers/cus_saas", new Stripe.Customer
+            { Id = "cus_saas", InvoiceSettings = new CustomerInvoiceSettings { DefaultPaymentMethodId = "pm_b" } });
+        StripeReturns(HttpMethod.Get, "/v1/subscriptions/sub_saas",
+            new Subscription { Id = "sub_saas", CustomerId = "cus_saas", Status = "active", DefaultPaymentMethodId = "pm_b" });
+        StripeReturns(HttpMethod.Get, "/v1/payment_methods",
+            new StripeList<PaymentMethod> { Data = [Card("pm_a", "cus_saas", "1111"), Card("pm_b", "cus_saas", "2222")] });
+        StripeReturns(HttpMethod.Post, "/v1/payment_methods/pm_a/detach", Card("pm_a", "cus_saas", "1111"));
+
+        await Service().RemovePaymentMethodAsync(enterprise.Id, "pm_a", CancellationToken.None);
+
+        _stripe.Verify(client => client.RequestAsync<PaymentMethod>(HttpMethod.Post, "/v1/payment_methods/pm_a/detach", It.IsAny<BaseOptions>(),
+            It.IsAny<RequestOptions>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task RemoveCard_RefusesTheDefaultCardOfAnActiveSubscription()
+    {
+        var enterprise = await SeedEnterpriseAsync("active");
+        StripeReturns(HttpMethod.Get, "/v1/payment_methods/pm_b", Card("pm_b", "cus_saas", "2222"));
+        StripeReturns(HttpMethod.Get, "/v1/customers/cus_saas", new Stripe.Customer
+            { Id = "cus_saas", InvoiceSettings = new CustomerInvoiceSettings { DefaultPaymentMethodId = "pm_b" } });
+        StripeReturns(HttpMethod.Get, "/v1/subscriptions/sub_saas", new Subscription { Id = "sub_saas", CustomerId = "cus_saas", Status = "active" });
+        StripeReturns(HttpMethod.Get, "/v1/payment_methods",
+            new StripeList<PaymentMethod> { Data = [Card("pm_a", "cus_saas", "1111"), Card("pm_b", "cus_saas", "2222")] });
+
+        var error = await Assert.ThrowsAsync<SaasBillingConflictException>(() =>
+            Service().RemovePaymentMethodAsync(enterprise.Id, "pm_b", CancellationToken.None));
+
+        Assert.Contains("default card", error.Message);
+    }
+
+    [Fact]
+    public async Task RemoveCard_WithoutASubscription_ClearsTheDefaultBeforeDetaching()
+    {
+        var enterprise = new Enterprise { Id = Guid.NewGuid(), Name = "Tenant", Email = "t@example.com", IsActive = true, SaasStripeCustomerId = "cus_saas" };
+        await _db.SeedAsync(enterprise);
+        StripeReturns(HttpMethod.Get, "/v1/payment_methods/pm_a", Card("pm_a", "cus_saas", "1111"));
+        StripeReturns(HttpMethod.Get, "/v1/customers/cus_saas", new Stripe.Customer
+            { Id = "cus_saas", InvoiceSettings = new CustomerInvoiceSettings { DefaultPaymentMethodId = "pm_a" } });
+        var cleared = Captures(HttpMethod.Post, "/v1/customers/cus_saas", new Stripe.Customer { Id = "cus_saas" });
+        StripeReturns(HttpMethod.Post, "/v1/payment_methods/pm_a/detach", Card("pm_a", "cus_saas", "1111"));
+
+        await Service().RemovePaymentMethodAsync(enterprise.Id, "pm_a", CancellationToken.None);
+
+        Assert.Equal("", Assert.IsType<CustomerUpdateOptions>(cleared()).InvoiceSettings.DefaultPaymentMethod);
+    }
+
+    [Fact]
+    public async Task CardSetup_RequiresAStripeCustomerFirst_AndAsksForASetupSession()
+    {
+        var newcomer = new Enterprise { Id = Guid.NewGuid(), Name = "New", Email = "n@example.com", IsActive = true };
+        await _db.SeedAsync(newcomer);
+        var enterprise = await SeedEnterpriseAsync("active");
+        var session = Captures(HttpMethod.Post, "/v1/checkout/sessions", new Session { Id = "cs_setup", ClientSecret = "cs_setup_secret" });
+
+        await Assert.ThrowsAsync<SaasBillingConflictException>(() => Service().CreateCardSetupCheckoutAsync(newcomer.Id, CancellationToken.None));
+        await Service().CreateCardSetupCheckoutAsync(enterprise.Id, CancellationToken.None);
+
+        var options = Assert.IsType<SessionCreateOptions>(session());
+        Assert.Equal(("setup", "cus_saas", "https://erp.example/billing?billing=card-updated"), (options.Mode, options.Customer, options.ReturnUrl));
+    }
+
+    [Fact]
+    public async Task UpdateCancellation_RefusesWithoutASubscription_OrInAFinalStatus()
+    {
+        var newcomer = new Enterprise { Id = Guid.NewGuid(), Name = "New", Email = "n@example.com", IsActive = true };
+        await _db.SeedAsync(newcomer);
+        var enterprise = await SeedEnterpriseAsync("canceled");
+        StripeReturns(HttpMethod.Get, "/v1/subscriptions/sub_saas", new Subscription { Id = "sub_saas", CustomerId = "cus_saas", Status = "canceled" });
+
+        await Assert.ThrowsAsync<SaasBillingConflictException>(() => Service().UpdateSubscriptionCancellationAsync(newcomer.Id, true, CancellationToken.None));
+        await Assert.ThrowsAsync<SaasBillingConflictException>(() => Service().UpdateSubscriptionCancellationAsync(enterprise.Id, false, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Webhook_CompletedSubscriptionCheckout_LinksTheEnterpriseNamedInClientReference()
+    {
+        var enterprise = new Enterprise { Id = Guid.NewGuid(), Name = "Tenant", Email = "t@example.com", IsActive = true };
+        await _db.SeedAsync(enterprise);
+        var payload = """
+            {"id":"evt_cs","object":"event","api_version":"2020-08-27","created":1800000000,"type":"checkout.session.completed","request":null,
+             "data":{"object":{"id":"cs_saas","object":"checkout.session","mode":"subscription","customer":"cus_linked","subscription":"sub_linked",
+             "client_reference_id":"ENTERPRISE"}}}
+            """.Replace("ENTERPRISE", enterprise.Id.ToString());
+
+        await Service().HandleWebhookAsync(payload, Sign(payload), CancellationToken.None);
+
+        var saved = await ReloadAsync(enterprise.Id);
+        Assert.Equal(("cus_linked", "sub_linked"), (saved.SaasStripeCustomerId, saved.SaasStripeSubscriptionId));
+    }
+
+    [Fact]
+    public async Task Webhook_RefusesABadSignature()
+    {
+        var payload = SubscriptionEvent("evt_forged", "customer.subscription.updated", 1_800_000_000, "active");
+
+        await Assert.ThrowsAsync<StripeWebhookSignatureException>(() =>
+            Service().HandleWebhookAsync(payload, "t=1,v1=deadbeef", CancellationToken.None));
+    }
+}
