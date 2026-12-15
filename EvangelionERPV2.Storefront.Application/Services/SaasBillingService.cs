@@ -316,7 +316,7 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
         if (enterprise is not null && stripeEvent.Data.Object is Subscription)
         {
             var deleted = stripeEvent.Type == "customer.subscription.deleted";
-            if (!deleted && enterprise.SaasStripeLastSubscriptionEventCreatedUtc == createdAt)
+            if (!deleted && !(enterprise.SaasStripeLastSubscriptionEventCreatedUtc > createdAt))
             {
                 var current = await new SubscriptionService(await CreateClientAsync(cancellationToken))
                     .GetAsync(subscriptionId, cancellationToken: cancellationToken);

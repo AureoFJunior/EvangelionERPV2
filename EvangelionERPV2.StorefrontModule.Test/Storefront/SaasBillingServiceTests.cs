@@ -67,6 +67,10 @@ public sealed class SaasBillingServiceTests : IDisposable
         """.Replace("EVT", eventId).Replace("CREATED", created.ToString()).Replace("TYPE", type)
         .Replace("CUSTOMER", customerId).Replace("STATUS", status).Replace("CANCEL", cancelAtPeriodEnd ? "true" : "false");
 
+    private void StripeSays(string status, bool cancelAtPeriodEnd = false) =>
+        StripeReturns(HttpMethod.Get, "/v1/subscriptions/sub_saas",
+            new Subscription { Id = "sub_saas", CustomerId = "cus_saas", Status = status, CancelAtPeriodEnd = cancelAtPeriodEnd });
+
     private async Task<Enterprise> SeedEnterpriseAsync(string? status = null)
     {
         var enterprise = new Enterprise
@@ -89,6 +93,7 @@ public sealed class SaasBillingServiceTests : IDisposable
     {
         var enterprise = await SeedEnterpriseAsync();
         var payload = SubscriptionEvent("evt_saas_1", "customer.subscription.updated", 1_800_000_000, "active");
+        StripeSays("active");
 
         await Service().HandleWebhookAsync(payload, Sign(payload), CancellationToken.None);
 
@@ -107,6 +112,7 @@ public sealed class SaasBillingServiceTests : IDisposable
     {
         var enterprise = await SeedEnterpriseAsync();
         var payload = SubscriptionEvent("evt_saas_dup", "customer.subscription.updated", 1_800_000_000, "active");
+        StripeSays("active");
         await Service().HandleWebhookAsync(payload, Sign(payload), CancellationToken.None);
         using (var context = _db.CreateContext())
             await context.Enterprise.IgnoreQueryFilters().Where(row => row.Id == enterprise.Id)
@@ -125,6 +131,7 @@ public sealed class SaasBillingServiceTests : IDisposable
         var enterprise = await SeedEnterpriseAsync();
         var newer = SubscriptionEvent("evt_saas_newer", "customer.subscription.updated", 1_800_000_200, "past_due");
         var older = SubscriptionEvent("evt_saas_older", "customer.subscription.updated", 1_800_000_100, "active");
+        StripeSays("past_due");
 
         await Service().HandleWebhookAsync(newer, Sign(newer), CancellationToken.None);
         await Service().HandleWebhookAsync(older, Sign(older), CancellationToken.None);
@@ -138,6 +145,7 @@ public sealed class SaasBillingServiceTests : IDisposable
         var enterprise = await SeedEnterpriseAsync();
         var newer = SubscriptionEvent("evt_saas_race_newer", "customer.subscription.updated", 1_800_000_200, "past_due");
         var older = SubscriptionEvent("evt_saas_race_older", "customer.subscription.updated", 1_800_000_100, "active");
+        StripeSays("past_due");
 
         await Task.WhenAll(
             Task.Run(() => Service().HandleWebhookAsync(older, Sign(older), CancellationToken.None)),
@@ -190,20 +198,33 @@ public sealed class SaasBillingServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task Webhook_ATieWhoseStripeLookupFails_Throws_SoStripeRedelivers()
+    public async Task Webhook_ParallelCreatedAndUpdatedInTheSameSecond_BothWriteStripesCurrentState()
     {
         var enterprise = await SeedEnterpriseAsync();
-        var first = SubscriptionEvent("evt_tie_ok", "customer.subscription.updated", 1_800_000_000, "active");
-        var second = SubscriptionEvent("evt_tie_fail", "customer.subscription.created", 1_800_000_000, "incomplete");
+        var created = SubscriptionEvent("evt_par_created", "customer.subscription.created", 1_800_000_000, "incomplete");
+        var updated = SubscriptionEvent("evt_par_updated", "customer.subscription.updated", 1_800_000_000, "active");
+        StripeSays("active");
+
+        await Task.WhenAll(
+            Task.Run(() => Service().HandleWebhookAsync(created, Sign(created), CancellationToken.None)),
+            Task.Run(() => Service().HandleWebhookAsync(updated, Sign(updated), CancellationToken.None)));
+
+        Assert.Equal("active", (await ReloadAsync(enterprise.Id)).SaasSubscriptionStatus);
+    }
+
+    [Fact]
+    public async Task Webhook_AStripeLookupError_Throws_SoStripeRedelivers()
+    {
+        var enterprise = await SeedEnterpriseAsync("active");
+        var created = SubscriptionEvent("evt_lookup_fail", "customer.subscription.created", 1_800_000_000, "incomplete");
         _stripe.Setup(c => c.RequestAsync<Subscription>(HttpMethod.Get, "/v1/subscriptions/sub_saas", It.IsAny<BaseOptions>(),
             It.IsAny<RequestOptions>(), It.IsAny<CancellationToken>())).ThrowsAsync(new StripeException("down"));
-        await Service().HandleWebhookAsync(first, Sign(first), CancellationToken.None);
 
-        await Assert.ThrowsAsync<StripeException>(() => Service().HandleWebhookAsync(second, Sign(second), CancellationToken.None));
+        await Assert.ThrowsAsync<StripeException>(() => Service().HandleWebhookAsync(created, Sign(created), CancellationToken.None));
 
         Assert.Equal("active", (await ReloadAsync(enterprise.Id)).SaasSubscriptionStatus);
         using var check = _db.CreateContext();
-        Assert.False(await check.SaasStripeWebhookEvents.AnyAsync(row => row.StripeEventId == "evt_tie_fail"));
+        Assert.False(await check.SaasStripeWebhookEvents.AnyAsync(row => row.StripeEventId == "evt_lookup_fail"));
     }
 
     [Fact]
@@ -539,6 +560,7 @@ public sealed class SaasBillingServiceTests : IDisposable
             """.Replace("ENTERPRISE", enterprise.Id.ToString());
         var subscription = SubscriptionEvent("evt_sub_late", "customer.subscription.created", 1_800_000_100, "active", cancelAtPeriodEnd: true);
         var olderSubscription = SubscriptionEvent("evt_sub_older", "customer.subscription.created", 1_800_000_050, "incomplete");
+        StripeSays("active", cancelAtPeriodEnd: true);
 
         await Service().HandleWebhookAsync(checkout, Sign(checkout), CancellationToken.None);
         await Service().HandleWebhookAsync(subscription, Sign(subscription), CancellationToken.None);
