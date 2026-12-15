@@ -82,7 +82,8 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
         {
             var previous = await sessions.GetAsync(previousSessionId, cancellationToken: cancellationToken);
             if (previous.Status == "complete" &&
-                (previous.SubscriptionId is null || previous.SubscriptionId != enterprise.SaasStripeSubscriptionId))
+                (previous.SubscriptionId is null || previous.SubscriptionId != enterprise.SaasStripeSubscriptionId) &&
+                !await IsEndedAsync(client, previous.SubscriptionId, cancellationToken))
                 throw new SaasBillingConflictException("A subscription checkout was just completed. Wait a moment for it to activate.");
             if (previous.Status == "open")
             {
@@ -351,12 +352,22 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
         {
             var current = await context.Enterprise.IgnoreQueryFilters().AsNoTracking().SingleAsync(row => row.Id == enterprise.Id, cancellationToken);
             if (current.SaasStripeSubscriptionId != subscriptionId && IsOngoing(current.SaasSubscriptionStatus))
+            {
                 await CancelDuplicateSubscriptionAsync(current, subscriptionId, cancellationToken);
+                if (checkoutSessionId is not null)
+                    await context.Enterprise.IgnoreQueryFilters()
+                        .Where(row => row.Id == enterprise.Id && row.SaasStripeCheckoutSessionId == checkoutSessionId)
+                        .ExecuteUpdateAsync(set => set.SetProperty(row => row.SaasStripeCheckoutSessionId, (string?)null), cancellationToken);
+            }
         }
 
         await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
+
+    private static async Task<bool> IsEndedAsync(IStripeClient client, string? subscriptionId, CancellationToken cancellationToken) =>
+        subscriptionId is not null &&
+        (await new SubscriptionService(client).GetAsync(subscriptionId, cancellationToken: cancellationToken)).Status is "canceled" or "incomplete_expired";
 
     private static readonly string[] OngoingStatuses = ["active", "trialing", "past_due", "unpaid", "paused", "incomplete"];
     private static bool IsOngoing(string? status) => status is not null && OngoingStatuses.Contains(status);
