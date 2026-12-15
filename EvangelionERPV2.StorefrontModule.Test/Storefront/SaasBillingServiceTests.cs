@@ -148,6 +148,19 @@ public sealed class SaasBillingServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Webhook_AnUpdateInTheSameSecondAfterTheDeletion_DoesNotReviveTheSubscription()
+    {
+        var enterprise = await SeedEnterpriseAsync("active");
+        var deleted = SubscriptionEvent("evt_tie_deleted", "customer.subscription.deleted", 1_800_000_000, "canceled");
+        var updated = SubscriptionEvent("evt_tie_updated", "customer.subscription.updated", 1_800_000_000, "active");
+
+        await Service().HandleWebhookAsync(deleted, Sign(deleted), CancellationToken.None);
+        await Service().HandleWebhookAsync(updated, Sign(updated), CancellationToken.None);
+
+        Assert.Equal("canceled", (await ReloadAsync(enterprise.Id)).SaasSubscriptionStatus);
+    }
+
+    [Fact]
     public async Task Webhook_SubscriptionDeletedMarksEnterpriseCanceled()
     {
         var enterprise = await SeedEnterpriseAsync("active");
