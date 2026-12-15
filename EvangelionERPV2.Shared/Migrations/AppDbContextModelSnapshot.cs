@@ -982,6 +982,10 @@ namespace EvangelionERPV2.Shared.Migrations
                     b.Property<bool>("PixPaymentsEnabled")
                         .HasColumnType("bit");
 
+                    b.Property<string>("SaasStripeCheckoutSessionId")
+                        .HasMaxLength(255)
+                        .HasColumnType("nvarchar(255)");
+
                     b.Property<string>("SaasStripeCustomerId")
                         .HasMaxLength(64)
                         .HasColumnType("nvarchar(64)");

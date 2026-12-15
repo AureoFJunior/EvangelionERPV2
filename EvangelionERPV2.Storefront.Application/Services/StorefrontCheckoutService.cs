@@ -819,31 +819,7 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                 "Verifique o registro de erros e crie o pedido ou estorne o valor da loja.");
         }
 
-        private async Task AlertPlatformAsync(string title, string body)
-        {
-            if (_platformEnterpriseId is not { } platform)
-                return;
-
-            var author = await _context.User.AsNoTracking()
-                .Where(u => u.EnterpriseId == platform && u.IsServiceAccount)
-                .Select(u => (Guid?)u.Id)
-                .FirstOrDefaultAsync();
-            if (author == null)
-                return;
-
-            _context.Notification.Add(new Notification
-            {
-                Id = Guid.NewGuid(),
-                EnterpriseId = platform,
-                Title = title,
-                Body = body,
-                Severity = EnumNotificationSeverity.Critical,
-                CreatedByUserId = author.Value,
-                CreatedAt = Now,
-                IsActive = true
-            });
-            await _context.SaveChangesAsync();
-        }
+        private Task AlertPlatformAsync(string title, string body) => PlatformAlert.RaiseAsync(_context, _platformEnterpriseId, title, body, Now);
 
         /// <summary>Null when the order could not be created for a reason other than stock — try again later.</summary>
         private async Task<StorefrontOutcomeDTO?> SettleStoreAsync(StorefrontCheckout checkout, StorefrontQuoteStoreDTO store, bool forceRefund)

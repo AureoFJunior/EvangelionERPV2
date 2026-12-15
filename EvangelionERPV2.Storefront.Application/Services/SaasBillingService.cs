@@ -6,6 +6,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Stripe;
 using Stripe.Checkout;
+using Serilog;
 
 namespace EvangelionERPV2.StorefrontModule.Application.Services;
 
@@ -13,6 +14,8 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
     IStripeClient? stripeClient = null) : ISaasBillingService
 {
     private const string ConfigPath = "Stripe:SaasBilling";
+    private readonly Guid? platformEnterpriseId =
+        Guid.TryParse(configuration["Storefront:PlatformEnterpriseId"], out var platform) ? platform : null;
 
     public async Task<SaasBillingOverview> GetOverviewAsync(Guid enterpriseId, CancellationToken cancellationToken)
     {
@@ -73,7 +76,22 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
         if (!Uri.TryCreate(returnUrl, UriKind.Absolute, out var parsedReturnUrl) || parsedReturnUrl.Scheme is not ("https" or "http"))
             throw new InvalidOperationException("SaaS billing return URL is not configured.");
 
-        var session = await new SessionService(client).CreateAsync(new SessionCreateOptions
+        var sessions = new SessionService(client);
+        var previousSessionId = enterprise.SaasStripeCheckoutSessionId;
+        if (previousSessionId is not null)
+        {
+            var previous = await sessions.GetAsync(previousSessionId, cancellationToken: cancellationToken);
+            if (previous.Status == "complete")
+                throw new SaasBillingConflictException("A subscription checkout was just completed. Wait a moment for it to activate.");
+            if (previous.Status == "open")
+            {
+                if (previous.Metadata?.GetValueOrDefault("billing_interval") == interval && !string.IsNullOrWhiteSpace(previous.ClientSecret))
+                    return new SaasBillingCheckout(previous.ClientSecret, GetPublishableKey());
+                await sessions.ExpireAsync(previous.Id, cancellationToken: cancellationToken);
+            }
+        }
+
+        var session = await sessions.CreateAsync(new SessionCreateOptions
         {
             Mode = "subscription",
             UiMode = "embedded",
@@ -99,10 +117,17 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
             {
                 Metadata = new Dictionary<string, string> { ["erp_enterprise_id"] = enterpriseId.ToString(), ["billing_interval"] = interval }
             },
-            Metadata = new Dictionary<string, string> { ["erp_enterprise_id"] = enterpriseId.ToString() }
+            Metadata = new Dictionary<string, string> { ["erp_enterprise_id"] = enterpriseId.ToString(), ["billing_interval"] = interval }
         }, new RequestOptions { IdempotencyKey = $"erp-saas-checkout:{enterpriseId:N}:{Guid.NewGuid():N}" }, cancellationToken);
 
         if (string.IsNullOrWhiteSpace(session.ClientSecret)) throw new InvalidOperationException("Stripe did not return an embedded billing session.");
+        var recorded = await context.Enterprise.Where(row => row.Id == enterpriseId && row.SaasStripeCheckoutSessionId == previousSessionId)
+            .ExecuteUpdateAsync(set => set.SetProperty(row => row.SaasStripeCheckoutSessionId, session.Id), cancellationToken);
+        if (recorded == 0)
+        {
+            await sessions.ExpireAsync(session.Id, cancellationToken: cancellationToken);
+            throw new SaasBillingConflictException("Another billing checkout was just opened for this enterprise. Try again.");
+        }
         return new SaasBillingCheckout(session.ClientSecret, GetPublishableKey());
     }
 
@@ -283,6 +308,16 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
             enterprise = await context.Enterprise.IgnoreQueryFilters().SingleOrDefaultAsync(row => row.SaasStripeCustomerId == customerId, cancellationToken);
         if (checkoutExpired && string.IsNullOrWhiteSpace(enterprise?.SaasStripeSubscriptionId)) status = "incomplete_expired";
 
+        if (enterprise is not null && !string.IsNullOrWhiteSpace(subscriptionId) &&
+            !string.IsNullOrWhiteSpace(enterprise.SaasStripeSubscriptionId) && enterprise.SaasStripeSubscriptionId != subscriptionId &&
+            IsOngoing(enterprise.SaasSubscriptionStatus))
+        {
+            await CancelDuplicateSubscriptionAsync(enterprise, subscriptionId, cancellationToken);
+            await context.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return;
+        }
+
         if (enterprise is not null && stripeEvent.Data.Object is Subscription)
         {
             var nextStatus = stripeEvent.Type == "customer.subscription.deleted" ? "canceled" : NullIfBlank(status);
@@ -310,6 +345,25 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
 
         await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+    }
+
+    private static bool IsOngoing(string? status) => status is "active" or "trialing" or "past_due" or "unpaid" or "paused" or "incomplete";
+
+    /// <summary>
+    /// A second subscription for an enterprise that already pays for one: cancelled at Stripe right away (Stripe's defaults,
+    /// no proration invoice) and left to the platform to refund, never linked to the enterprise.
+    /// </summary>
+    private async Task CancelDuplicateSubscriptionAsync(Enterprise enterprise, string subscriptionId, CancellationToken cancellationToken)
+    {
+        var subscriptions = new SubscriptionService(await CreateClientAsync(cancellationToken));
+        var duplicate = await subscriptions.GetAsync(subscriptionId, cancellationToken: cancellationToken);
+        if (duplicate.Status is "canceled" or "incomplete_expired") return;
+        await subscriptions.CancelAsync(subscriptionId, cancellationToken: cancellationToken);
+        Log.Logger.Error("SaaS enterprise [{EnterpriseId}] bought a second subscription [{Duplicate}] while [{Current}] is {Status}; cancelled it",
+            enterprise.Id, subscriptionId, enterprise.SaasStripeSubscriptionId, enterprise.SaasSubscriptionStatus);
+        await PlatformAlert.RaiseAsync(context, platformEnterpriseId, "Assinatura SaaS duplicada cancelada",
+            $"A empresa {enterprise.Name} ({enterprise.Id}) já tinha a assinatura {enterprise.SaasStripeSubscriptionId} e contratou outra, " +
+            $"{subscriptionId}, que foi cancelada na Stripe. Estorne o que tiver sido cobrado por ela.", DateTime.UtcNow);
     }
 
     private static string? NullIfBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;

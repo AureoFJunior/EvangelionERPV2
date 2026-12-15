@@ -48,6 +48,8 @@ namespace EvangelionERPV2.Shared.Entities
         /// <summary>Stripe Billing customer for this ERP SaaS tenant (separate from Limen shoppers and Connect).</summary>
         [MaxLength(64)] public string? SaasStripeCustomerId { get; set; }
         [MaxLength(64)] public string? SaasStripeSubscriptionId { get; set; }
+        /// <summary>The billing Checkout Session last handed out, reused while open so two tabs never buy two subscriptions.</summary>
+        [MaxLength(255)] public string? SaasStripeCheckoutSessionId { get; set; }
         [MaxLength(24)] public string? SaasSubscriptionStatus { get; set; }
         [MaxLength(12)] public string? SaasSubscriptionInterval { get; set; }
         public DateTime? SaasSubscriptionPeriodEndUtc { get; set; }

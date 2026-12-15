@@ -16,6 +16,7 @@ namespace EvangelionERPV2.StorefrontModule.Test;
 public sealed class SaasBillingServiceTests : IDisposable
 {
     private const string WebhookSecret = "whsec_saas-test-secret";
+    private static readonly Guid PlatformId = StorefrontTestContext.PlatformEnterpriseId;
     private readonly StorefrontTestContext _db = new();
     private readonly string _secretName = $"saas-webhook-{Guid.NewGuid():N}";
 
@@ -44,7 +45,8 @@ public sealed class SaasBillingServiceTests : IDisposable
             ["Stripe:SaasBilling:AnnualAmountMinor"] = "99000",
             ["Stripe:SaasBilling:ReturnUrl"] = "https://erp.example/billing",
             ["Stripe:SaasBilling:PublishableKey"] = publishableKey,
-            ["Storefront:SavedCards:StripeTest:PublishableKey"] = "pk_test_storefront"
+            ["Storefront:SavedCards:StripeTest:PublishableKey"] = "pk_test_storefront",
+            ["Storefront:PlatformEnterpriseId"] = PlatformId.ToString()
         }).Build();
         return new SaasBillingService(_db.CreateContext(), new AWSKMSKeyProvider(secrets.Object, configuration), configuration, _stripe.Object);
     }
@@ -281,7 +283,8 @@ public sealed class SaasBillingServiceTests : IDisposable
         Assert.Equal(("subscription", "cus_new", enterprise.Id.ToString(), "https://erp.example/billing?billing=complete"),
             (options.Mode, options.Customer, options.ClientReferenceId, options.ReturnUrl));
         Assert.Equal(("brl", 9900L, "month"), (price.Currency, price.UnitAmount!.Value, price.Recurring.Interval));
-        Assert.Equal("cus_new", (await ReloadAsync(enterprise.Id)).SaasStripeCustomerId);
+        var saved = await ReloadAsync(enterprise.Id);
+        Assert.Equal(("cus_new", "cs_saas"), (saved.SaasStripeCustomerId, saved.SaasStripeCheckoutSessionId));
     }
 
     [Theory]
@@ -495,6 +498,114 @@ public sealed class SaasBillingServiceTests : IDisposable
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             Service(apiKey: "sk_live_saas").UpdateSubscriptionCancellationAsync(enterprise.Id, true, CancellationToken.None));
         _stripe.VerifyNoOtherCalls();
+    }
+
+    private async Task<Enterprise> SeedWithOpenCheckoutAsync()
+    {
+        var enterprise = new Enterprise
+        {
+            Id = Guid.NewGuid(), Name = "Tenant", Email = "t@example.com", IsActive = true,
+            SaasStripeCustomerId = "cus_saas", SaasStripeCheckoutSessionId = "cs_first"
+        };
+        await _db.SeedAsync(enterprise);
+        return enterprise;
+    }
+
+    private static Session BillingSession(string status, string interval = "month") => new()
+    {
+        Id = "cs_first", Status = status, ClientSecret = "cs_first_secret",
+        Metadata = new Dictionary<string, string> { ["billing_interval"] = interval }
+    };
+
+    [Fact]
+    public async Task Checkout_InASecondTab_HandsBackTheStillOpenSession()
+    {
+        var enterprise = await SeedWithOpenCheckoutAsync();
+        StripeReturns(HttpMethod.Get, "/v1/checkout/sessions/cs_first", BillingSession("open"));
+
+        var checkout = await Service().CreateCheckoutAsync(enterprise.Id, "month", CancellationToken.None);
+
+        Assert.Equal("cs_first_secret", checkout.ClientSecret);
+        _stripe.Verify(c => c.RequestAsync<Session>(HttpMethod.Post, "/v1/checkout/sessions", It.IsAny<BaseOptions>(), It.IsAny<RequestOptions>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Checkout_ForAnotherInterval_ExpiresTheOpenSessionBeforeOpeningANewOne()
+    {
+        var enterprise = await SeedWithOpenCheckoutAsync();
+        StripeReturns(HttpMethod.Get, "/v1/checkout/sessions/cs_first", BillingSession("open", "year"));
+        StripeReturns(HttpMethod.Post, "/v1/checkout/sessions/cs_first/expire", BillingSession("expired", "year"));
+        StripeReturns(HttpMethod.Post, "/v1/checkout/sessions", new Session { Id = "cs_second", ClientSecret = "cs_second_secret" });
+
+        var checkout = await Service().CreateCheckoutAsync(enterprise.Id, "month", CancellationToken.None);
+
+        Assert.Equal(("cs_second_secret", "cs_second"), (checkout.ClientSecret, (await ReloadAsync(enterprise.Id)).SaasStripeCheckoutSessionId));
+        _stripe.Verify(c => c.RequestAsync<Session>(HttpMethod.Post, "/v1/checkout/sessions/cs_first/expire", It.IsAny<BaseOptions>(),
+            It.IsAny<RequestOptions>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Checkout_RefusesWhileTheLastSessionIsCompleteButNotYetActive()
+    {
+        var enterprise = await SeedWithOpenCheckoutAsync();
+        StripeReturns(HttpMethod.Get, "/v1/checkout/sessions/cs_first", BillingSession("complete"));
+
+        await Assert.ThrowsAsync<SaasBillingConflictException>(() => Service().CreateCheckoutAsync(enterprise.Id, "month", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Checkout_LosingTheRaceToAnotherTab_ExpiresItsOwnNewSession()
+    {
+        var enterprise = await SeedWithOpenCheckoutAsync();
+        StripeReturns(HttpMethod.Get, "/v1/checkout/sessions/cs_first", BillingSession("expired"));
+        _stripe.Setup(c => c.RequestAsync<Session>(HttpMethod.Post, "/v1/checkout/sessions", It.IsAny<BaseOptions>(), It.IsAny<RequestOptions>(),
+                It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                using var other = _db.CreateContext();
+                await other.Enterprise.IgnoreQueryFilters().Where(row => row.Id == enterprise.Id)
+                    .ExecuteUpdateAsync(set => set.SetProperty(row => row.SaasStripeCheckoutSessionId, "cs_other_tab"));
+                return new Session { Id = "cs_mine", ClientSecret = "cs_mine_secret" };
+            });
+        StripeReturns(HttpMethod.Post, "/v1/checkout/sessions/cs_mine/expire", new Session { Id = "cs_mine", Status = "expired" });
+
+        await Assert.ThrowsAsync<SaasBillingConflictException>(() => Service().CreateCheckoutAsync(enterprise.Id, "month", CancellationToken.None));
+
+        Assert.Equal("cs_other_tab", (await ReloadAsync(enterprise.Id)).SaasStripeCheckoutSessionId);
+    }
+
+    private static string CompletedCheckout(string eventId, Guid enterpriseId, string subscriptionId) => """
+        {"id":"EVT","object":"event","api_version":"2020-08-27","created":1800000400,"type":"checkout.session.completed","request":null,
+         "data":{"object":{"id":"cs_second","object":"checkout.session","mode":"subscription","customer":"cus_saas","subscription":"SUB",
+         "client_reference_id":"ENTERPRISE"}}}
+        """.Replace("EVT", eventId).Replace("SUB", subscriptionId).Replace("ENTERPRISE", enterpriseId.ToString());
+
+    [Fact]
+    public async Task Webhook_ASecondSubscriptionWhileOneIsActive_IsCancelledAtStripe_AndThePlatformAlerted()
+    {
+        var enterprise = await SeedEnterpriseAsync("active");
+        await _db.SeedAsync(new User
+        {
+            Id = Guid.NewGuid(), FirstName = "Plat", LastName = "Form", UserName = "platform", Password = "x", Email = "p@erp.local",
+            ProfilePicture = "", PhoneNumber = "", IsServiceAccount = true, EnterpriseId = PlatformId, IsActive = true
+        });
+        StripeReturns(HttpMethod.Get, "/v1/subscriptions/sub_second", new Subscription { Id = "sub_second", Status = "active" });
+        StripeReturns(HttpMethod.Delete, "/v1/subscriptions/sub_second", new Subscription { Id = "sub_second", Status = "canceled" });
+        var completed = CompletedCheckout("evt_cs_dup", enterprise.Id, "sub_second");
+        var deleted = SubscriptionEvent("evt_sub_dup_deleted", "customer.subscription.deleted", 1_800_000_500, "canceled")
+            .Replace("\"id\":\"sub_saas\"", "\"id\":\"sub_second\"");
+
+        await Service().HandleWebhookAsync(completed, Sign(completed), CancellationToken.None);
+        StripeReturns(HttpMethod.Get, "/v1/subscriptions/sub_second", new Subscription { Id = "sub_second", Status = "canceled" });
+        await Service().HandleWebhookAsync(deleted, Sign(deleted), CancellationToken.None);
+
+        var saved = await ReloadAsync(enterprise.Id);
+        Assert.Equal(("sub_saas", "active"), (saved.SaasStripeSubscriptionId, saved.SaasSubscriptionStatus));
+        _stripe.Verify(c => c.RequestAsync<Subscription>(HttpMethod.Delete, "/v1/subscriptions/sub_second", It.IsAny<BaseOptions>(),
+            It.IsAny<RequestOptions>(), It.IsAny<CancellationToken>()), Times.Once);
+        using var check = _db.CreateContext();
+        Assert.Contains("sub_second", (await check.Notification.IgnoreQueryFilters().SingleAsync()).Body);
     }
 
     [Fact]
