@@ -308,24 +308,16 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
             enterprise = await context.Enterprise.IgnoreQueryFilters().SingleOrDefaultAsync(row => row.SaasStripeCustomerId == customerId, cancellationToken);
         if (checkoutExpired && string.IsNullOrWhiteSpace(enterprise?.SaasStripeSubscriptionId)) status = "incomplete_expired";
 
-        if (enterprise is not null && !string.IsNullOrWhiteSpace(subscriptionId) &&
-            !string.IsNullOrWhiteSpace(enterprise.SaasStripeSubscriptionId) && enterprise.SaasStripeSubscriptionId != subscriptionId &&
-            IsOngoing(enterprise.SaasSubscriptionStatus))
-        {
-            await CancelDuplicateSubscriptionAsync(enterprise, subscriptionId, cancellationToken);
-            await context.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
-            return;
-        }
-
+        var linked = true;
         if (enterprise is not null && stripeEvent.Data.Object is Subscription)
         {
             var nextStatus = stripeEvent.Type == "customer.subscription.deleted" ? "canceled" : NullIfBlank(status);
             var nextCustomer = NullIfBlank(customerId);
             var nextInterval = NullIfBlank(interval);
-            await context.Enterprise.IgnoreQueryFilters()
+            linked = await context.Enterprise.IgnoreQueryFilters()
                 .Where(row => row.Id == enterprise.Id &&
-                    (row.SaasStripeLastSubscriptionEventCreatedUtc == null || row.SaasStripeLastSubscriptionEventCreatedUtc <= createdAt))
+                    (row.SaasStripeLastSubscriptionEventCreatedUtc == null || row.SaasStripeLastSubscriptionEventCreatedUtc <= createdAt) &&
+                    (row.SaasStripeSubscriptionId == null || row.SaasStripeSubscriptionId == subscriptionId || !OngoingStatuses.Contains(row.SaasSubscriptionStatus)))
                 .ExecuteUpdateAsync(set => set
                     .SetProperty(row => row.SaasStripeCustomerId, row => nextCustomer ?? row.SaasStripeCustomerId)
                     .SetProperty(row => row.SaasStripeSubscriptionId, subscriptionId)
@@ -333,37 +325,77 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
                     .SetProperty(row => row.SaasSubscriptionPeriodEndUtc, row => periodEnd ?? row.SaasSubscriptionPeriodEndUtc)
                     .SetProperty(row => row.SaasSubscriptionInterval, row => nextInterval ?? row.SaasSubscriptionInterval)
                     .SetProperty(row => row.SaasSubscriptionCancelAtPeriodEnd, cancelAtPeriodEnd)
-                    .SetProperty(row => row.SaasStripeLastSubscriptionEventCreatedUtc, createdAt), cancellationToken);
+                    .SetProperty(row => row.SaasStripeLastSubscriptionEventCreatedUtc, createdAt), cancellationToken) == 1;
         }
         else if (enterprise is not null && (enterprise.SaasStripeLastEventCreatedUtc is null || createdAt >= enterprise.SaasStripeLastEventCreatedUtc))
         {
+            if (!string.IsNullOrWhiteSpace(subscriptionId))
+                linked = await context.Enterprise.IgnoreQueryFilters()
+                    .Where(row => row.Id == enterprise.Id &&
+                        (row.SaasStripeSubscriptionId == null || row.SaasStripeSubscriptionId == subscriptionId || !OngoingStatuses.Contains(row.SaasSubscriptionStatus)))
+                    .ExecuteUpdateAsync(set => set.SetProperty(row => row.SaasStripeSubscriptionId, subscriptionId), cancellationToken) == 1;
             if (!string.IsNullOrWhiteSpace(customerId)) enterprise.SaasStripeCustomerId = customerId;
-            if (!string.IsNullOrWhiteSpace(subscriptionId)) enterprise.SaasStripeSubscriptionId = subscriptionId;
             if (!string.IsNullOrWhiteSpace(status)) enterprise.SaasSubscriptionStatus = status;
             enterprise.SaasStripeLastEventCreatedUtc = createdAt;
+        }
+
+        if (!linked && enterprise is not null && !string.IsNullOrWhiteSpace(subscriptionId))
+        {
+            var current = await context.Enterprise.IgnoreQueryFilters().AsNoTracking().SingleAsync(row => row.Id == enterprise.Id, cancellationToken);
+            if (current.SaasStripeSubscriptionId != subscriptionId && IsOngoing(current.SaasSubscriptionStatus))
+                await CancelDuplicateSubscriptionAsync(current, subscriptionId, cancellationToken);
         }
 
         await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
 
-    private static bool IsOngoing(string? status) => status is "active" or "trialing" or "past_due" or "unpaid" or "paused" or "incomplete";
+    private static readonly string[] OngoingStatuses = ["active", "trialing", "past_due", "unpaid", "paused", "incomplete"];
+    private static bool IsOngoing(string? status) => status is not null && OngoingStatuses.Contains(status);
 
     /// <summary>
     /// A second subscription for an enterprise that already pays for one: cancelled at Stripe right away (Stripe's defaults,
-    /// no proration invoice) and left to the platform to refund, never linked to the enterprise.
+    /// no proration invoice), its paid first invoice refunded, and never linked to the enterprise.
     /// </summary>
     private async Task CancelDuplicateSubscriptionAsync(Enterprise enterprise, string subscriptionId, CancellationToken cancellationToken)
     {
-        var subscriptions = new SubscriptionService(await CreateClientAsync(cancellationToken));
+        var client = await CreateClientAsync(cancellationToken);
+        var subscriptions = new SubscriptionService(client);
         var duplicate = await subscriptions.GetAsync(subscriptionId, cancellationToken: cancellationToken);
         if (duplicate.Status is "canceled" or "incomplete_expired") return;
         await subscriptions.CancelAsync(subscriptionId, cancellationToken: cancellationToken);
         Log.Logger.Error("SaaS enterprise [{EnterpriseId}] bought a second subscription [{Duplicate}] while [{Current}] is {Status}; cancelled it",
             enterprise.Id, subscriptionId, enterprise.SaasStripeSubscriptionId, enterprise.SaasSubscriptionStatus);
-        await PlatformAlert.RaiseAsync(context, platformEnterpriseId, "Assinatura SaaS duplicada cancelada",
-            $"A empresa {enterprise.Name} ({enterprise.Id}) já tinha a assinatura {enterprise.SaasStripeSubscriptionId} e contratou outra, " +
-            $"{subscriptionId}, que foi cancelada na Stripe. Estorne o que tiver sido cobrado por ela.", DateTime.UtcNow);
+        var who = $"A empresa {enterprise.Name} ({enterprise.Id}) já tinha a assinatura {enterprise.SaasStripeSubscriptionId} e contratou outra, {subscriptionId}";
+        try
+        {
+            var refunded = await RefundLatestInvoiceAsync(client, duplicate, cancellationToken);
+            await PlatformAlert.RaiseAsync(context, platformEnterpriseId, "Assinatura SaaS duplicada cancelada",
+                $"{who}, que foi cancelada na Stripe{(refunded is null ? " sem cobrança a estornar." : $" e estornada ({refunded}).")}", DateTime.UtcNow);
+        }
+        catch (StripeException exception)
+        {
+            Log.Logger.Fatal(exception, "SaaS duplicate subscription [{Duplicate}] of enterprise [{EnterpriseId}] was cancelled but its refund failed",
+                subscriptionId, enterprise.Id);
+            await PlatformAlert.RaiseAsync(context, platformEnterpriseId, "URGENTE: estorno de assinatura SaaS duplicada falhou",
+                $"{who}, que foi cancelada na Stripe, mas o estorno falhou ({exception.Message}). Estorne a fatura {duplicate.LatestInvoiceId} manualmente.",
+                DateTime.UtcNow);
+        }
+    }
+
+    /// <summary>The refund id, or null when the duplicate's latest invoice charged nothing.</summary>
+    private static async Task<string?> RefundLatestInvoiceAsync(IStripeClient client, Subscription duplicate, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(duplicate.LatestInvoiceId)) return null;
+        var invoice = await new InvoiceService(client).GetAsync(duplicate.LatestInvoiceId,
+            new InvoiceGetOptions { Expand = ["payments"] }, cancellationToken: cancellationToken);
+        var paymentIntentId = invoice.AmountPaid > 0
+            ? invoice.Payments?.Data.Select(payment => payment.Payment?.PaymentIntentId).FirstOrDefault(id => !string.IsNullOrWhiteSpace(id))
+            : null;
+        if (paymentIntentId is null) return null;
+        var refund = await new RefundService(client).CreateAsync(new RefundCreateOptions { PaymentIntent = paymentIntentId },
+            new RequestOptions { IdempotencyKey = $"erp-saas-duplicate-refund:{duplicate.Id}" }, cancellationToken);
+        return refund.Id;
     }
 
     private static string? NullIfBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;

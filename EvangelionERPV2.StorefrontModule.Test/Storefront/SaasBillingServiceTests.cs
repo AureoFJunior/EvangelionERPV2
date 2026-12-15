@@ -608,6 +608,93 @@ public sealed class SaasBillingServiceTests : IDisposable
         Assert.Contains("sub_second", (await check.Notification.IgnoreQueryFilters().SingleAsync()).Body);
     }
 
+    private async Task SeedPlatformAccountAsync() => await _db.SeedAsync(new User
+    {
+        Id = Guid.NewGuid(), FirstName = "Plat", LastName = "Form", UserName = "platform", Password = "x", Email = "p@erp.local",
+        ProfilePicture = "", PhoneNumber = "", IsServiceAccount = true, EnterpriseId = PlatformId, IsActive = true
+    });
+
+    private static string SubscriptionCreated(string eventId, string subscriptionId) =>
+        SubscriptionEvent(eventId, "customer.subscription.created", 1_800_000_000, "active")
+            .Replace("\"id\":\"sub_saas\"", $"\"id\":\"{subscriptionId}\"");
+
+    [Fact]
+    public async Task Webhook_TwoNewSubscriptionsAtOnce_LinkOne_AndCancelTheOther()
+    {
+        var enterprise = new Enterprise { Id = Guid.NewGuid(), Name = "Tenant", Email = "t@example.com", IsActive = true, SaasStripeCustomerId = "cus_saas" };
+        await _db.SeedAsync(enterprise);
+        foreach (var id in new[] { "sub_a", "sub_b" })
+        {
+            StripeReturns(HttpMethod.Get, $"/v1/subscriptions/{id}", new Subscription { Id = id, Status = "active" });
+            StripeReturns(HttpMethod.Delete, $"/v1/subscriptions/{id}", new Subscription { Id = id, Status = "canceled" });
+        }
+        var a = SubscriptionCreated("evt_sub_a", "sub_a");
+        var b = SubscriptionCreated("evt_sub_b", "sub_b");
+
+        await Task.WhenAll(
+            Task.Run(() => Service().HandleWebhookAsync(a, Sign(a), CancellationToken.None)),
+            Task.Run(() => Service().HandleWebhookAsync(b, Sign(b), CancellationToken.None)));
+
+        var linked = (await ReloadAsync(enterprise.Id)).SaasStripeSubscriptionId;
+        var other = linked == "sub_a" ? "sub_b" : "sub_a";
+        Assert.Contains(linked, new[] { "sub_a", "sub_b" });
+        _stripe.Verify(c => c.RequestAsync<Subscription>(HttpMethod.Delete, $"/v1/subscriptions/{other}", It.IsAny<BaseOptions>(),
+            It.IsAny<RequestOptions>(), It.IsAny<CancellationToken>()), Times.Once);
+        _stripe.Verify(c => c.RequestAsync<Subscription>(HttpMethod.Delete, $"/v1/subscriptions/{linked}", It.IsAny<BaseOptions>(),
+            It.IsAny<RequestOptions>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    private void DuplicateWithPaidInvoice()
+    {
+        StripeReturns(HttpMethod.Get, "/v1/subscriptions/sub_second", new Subscription { Id = "sub_second", Status = "active", LatestInvoiceId = "in_second" });
+        StripeReturns(HttpMethod.Delete, "/v1/subscriptions/sub_second", new Subscription { Id = "sub_second", Status = "canceled" });
+        StripeReturns(HttpMethod.Get, "/v1/invoices/in_second", new Invoice
+        {
+            Id = "in_second", AmountPaid = 9900,
+            Payments = new StripeList<InvoicePayment> { Data = [new InvoicePayment { Payment = new InvoicePaymentPayment { PaymentIntentId = "pi_second" } }] }
+        });
+    }
+
+    [Fact]
+    public async Task Webhook_ACancelledDuplicate_HasItsPaidInvoiceRefunded_OncePerSubscription()
+    {
+        var enterprise = await SeedEnterpriseAsync("active");
+        await SeedPlatformAccountAsync();
+        DuplicateWithPaidInvoice();
+        var (sent, request) = (default(RefundCreateOptions), default(RequestOptions));
+        _stripe.Setup(c => c.RequestAsync<Refund>(HttpMethod.Post, "/v1/refunds", It.IsAny<BaseOptions>(), It.IsAny<RequestOptions>(), It.IsAny<CancellationToken>()))
+            .Callback((HttpMethod _, string _, BaseOptions options, RequestOptions req, CancellationToken _) => (sent, request) = ((RefundCreateOptions)options, req))
+            .ReturnsAsync(new Refund { Id = "re_second", Status = "succeeded" });
+        var created = SubscriptionCreated("evt_sub_second", "sub_second");
+
+        await Service().HandleWebhookAsync(created, Sign(created), CancellationToken.None);
+
+        Assert.Equal(("pi_second", "erp-saas-duplicate-refund:sub_second"), (sent!.PaymentIntent, request!.IdempotencyKey));
+        using var check = _db.CreateContext();
+        var alert = await check.Notification.IgnoreQueryFilters().SingleAsync();
+        Assert.Equal("Assinatura SaaS duplicada cancelada", alert.Title);
+        Assert.Contains("re_second", alert.Body);
+        Assert.Equal("sub_saas", (await ReloadAsync(enterprise.Id)).SaasStripeSubscriptionId);
+    }
+
+    [Fact]
+    public async Task Webhook_ACancelledDuplicateWhoseRefundFails_RaisesAnUrgentAlert()
+    {
+        await SeedEnterpriseAsync("active");
+        await SeedPlatformAccountAsync();
+        DuplicateWithPaidInvoice();
+        _stripe.Setup(c => c.RequestAsync<Refund>(HttpMethod.Post, "/v1/refunds", It.IsAny<BaseOptions>(), It.IsAny<RequestOptions>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new StripeException("charge_already_refunded"));
+        var created = SubscriptionCreated("evt_sub_second_fail", "sub_second");
+
+        await Service().HandleWebhookAsync(created, Sign(created), CancellationToken.None);
+
+        using var check = _db.CreateContext();
+        var alert = await check.Notification.IgnoreQueryFilters().SingleAsync();
+        Assert.StartsWith("URGENTE", alert.Title);
+        Assert.Contains("in_second", alert.Body);
+    }
+
     [Fact]
     public async Task Webhook_RefusesABadSignature()
     {
