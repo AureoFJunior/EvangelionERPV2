@@ -24,6 +24,7 @@ public sealed class StorefrontPaymentMethodsController(IStorefrontPaymentMethodS
     public async Task<ActionResult<StorefrontPaymentSetupDTO>> Setup(
         [FromBody] StorefrontPaymentSetupRequestDTO request, CancellationToken cancellationToken)
     {
+        if (request is null || !ModelState.IsValid) return BadRequest(ControllerResponseSanitizer.InvalidRequestPayloadMessage);
         try
         {
             var setup = await methods.SetupAsync(request, cancellationToken);
@@ -45,6 +46,7 @@ public sealed class StorefrontPaymentMethodsController(IStorefrontPaymentMethodS
     public async Task<ActionResult<StorefrontPaymentMethodDTO>> Confirm(
         [FromBody] StorefrontPaymentConfirmRequestDTO request, CancellationToken cancellationToken)
     {
+        if (request is null || !ModelState.IsValid) return BadRequest(ControllerResponseSanitizer.InvalidRequestPayloadMessage);
         try
         {
             return await methods.ConfirmAsync(request, cancellationToken) is { } method ? Ok(method) : Conflict();

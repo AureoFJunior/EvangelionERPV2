@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
 using Asp.Versioning;
+using FluentValidation;
 using EvangelionERPV2.StorefrontModule.Application.DTOs;
 using EvangelionERPV2.StorefrontModule.Application.Interface;
 using EvangelionERPV2.Web.FluentValidator;
@@ -62,22 +63,7 @@ public sealed class ControllerBodyBindingTests
         methods.Setup(service => service.ConfirmAsync(It.IsAny<StorefrontPaymentConfirmRequestDTO>(), It.IsAny<CancellationToken>()))
             .Callback((StorefrontPaymentConfirmRequestDTO request, CancellationToken _) => confirm = request)
             .ReturnsAsync((StorefrontPaymentMethodDTO?)null);
-        using var host = await new HostBuilder()
-            .ConfigureWebHost(webHost => webHost
-                .UseTestServer()
-                .ConfigureServices(services =>
-                {
-                    services.AddRouting(options => options.SuppressCheckForUnhandledSecurityMetadata = true);
-                    services.AddApiVersioning(options =>
-                    {
-                        options.DefaultApiVersion = new ApiVersion(1, 0);
-                        options.AssumeDefaultVersionWhenUnspecified = true;
-                    }).AddMvc();
-                    services.AddControllers().AddApplicationPart(typeof(StorefrontPaymentMethodsController).Assembly);
-                    services.AddSingleton(methods.Object);
-                })
-                .Configure(app => app.UseRouting().UseEndpoints(endpoints => endpoints.MapControllers())))
-            .StartAsync();
+        using var host = await SavedCardHostAsync(methods.Object);
         using var client = host.GetTestClient();
 
         var setupResponse = await client.PostAsJsonAsync("/api/v1/Storefront/PaymentMethods/Setup",
@@ -89,6 +75,48 @@ public sealed class ControllerBodyBindingTests
         Assert.Equal(new StorefrontPaymentSetupRequestDTO(shopperId, requestId, "Ana", true), setup);
         Assert.Equal(HttpStatusCode.Conflict, confirmResponse.StatusCode);
         Assert.Equal(new StorefrontPaymentConfirmRequestDTO(shopperId, "seti_1"), confirm);
+    }
+
+    private static Task<IHost> SavedCardHostAsync(IStorefrontPaymentMethodService methods) =>
+        new HostBuilder()
+            .ConfigureWebHost(webHost => webHost
+                .UseTestServer()
+                .ConfigureServices(services =>
+                {
+                    services.AddRouting(options => options.SuppressCheckForUnhandledSecurityMetadata = true);
+                    services.AddApiVersioning(options =>
+                    {
+                        options.DefaultApiVersion = new ApiVersion(1, 0);
+                        options.AssumeDefaultVersionWhenUnspecified = true;
+                    }).AddMvc();
+                    services.AddControllers(options => options.Filters.Add<FluentValidationActionFilter>(FluentValidationActionFilter.FilterOrder))
+                        .AddApplicationPart(typeof(StorefrontPaymentMethodsController).Assembly);
+                    services.AddValidatorsFromAssemblyContaining<StorefrontPaymentSetupRequestValidator>(ServiceLifetime.Transient);
+                    services.AddSingleton(methods);
+                })
+                .Configure(app => app.UseRouting().UseEndpoints(endpoints => endpoints.MapControllers())))
+            .StartAsync();
+
+    public static TheoryData<string, string> RefusedBodies => new()
+    {
+        { "Setup", "" },
+        { "Confirm", "" },
+        { "Setup", "{not json" },
+        { "Setup", $$"""{"shopperId":"{{Guid.NewGuid()}}","requestId":"{{Guid.NewGuid()}}","consent":false}""" },
+        { "Confirm", $$"""{"shopperId":"{{Guid.NewGuid()}}","setupIntentId":"{{new string('x', 256)}}"}""" }
+    };
+
+    [Theory]
+    [MemberData(nameof(RefusedBodies))]
+    public async Task SavedCardSetupAndConfirm_RefuseAnEmptyMalformedOrInvalidBody_With400_BeforeTheService(string action, string body)
+    {
+        using var host = await SavedCardHostAsync(new Mock<IStorefrontPaymentMethodService>(MockBehavior.Strict).Object);
+        using var client = host.GetTestClient();
+
+        var response = await client.PostAsync($"/api/v1/Storefront/PaymentMethods/{action}",
+            new StringContent(body, System.Text.Encoding.UTF8, "application/json"));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
     [Fact]
