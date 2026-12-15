@@ -1359,7 +1359,9 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
             simulated ? checkout.TotalValue : checkout.TotalWithInterest ?? checkout.TotalValue,
             checkout.Email,
             checkout.CreatedAt,
-            checkout.PixCode == null ? null : new StorefrontPixDTO(checkout.PixCode, checkout.PixExpiresAt ?? checkout.CreatedAt),
+            checkout.PixCode == null || (hasStripeCheckout && checkout.Status == (int)StorefrontCheckoutStatus.AwaitingPayment && checkout.PixExpiresAt <= Now)
+                ? null
+                : new StorefrontPixDTO(checkout.PixCode, checkout.PixExpiresAt ?? checkout.CreatedAt),
             checkout.DeclineCode,
             Read<StorefrontQuoteDTO>(checkout.QuoteJson),
             Read<List<StorefrontOutcomeDTO>>(checkout.OutcomesJson),

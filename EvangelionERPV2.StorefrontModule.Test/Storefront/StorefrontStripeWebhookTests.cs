@@ -160,7 +160,8 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
         _stripe.Setup(provider => provider.GetSessionAsync("cs_1", It.IsAny<CancellationToken>()))
             .ReturnsAsync(new StripeCheckoutSessionSnapshot("cs_1", "https://checkout.stripe.com/cs_1", "cs_1_secret", "pi_1", "unpaid", "open"));
 
-        Assert.Equal(StorefrontCheckoutStatus.AwaitingPayment, (await Service().GetAsync(checkout.Id))!.Status);
+        var read = (await Service().GetAsync(checkout.Id))!;
+        Assert.Equal((StorefrontCheckoutStatus.AwaitingPayment, (StorefrontPixDTO?)null), (read.Status, read.Pix));
         Assert.Equal("cs_1_secret", (await Service().ResumePaymentAsync(checkout.Id))!.PaymentClientSecret);
     }
 
