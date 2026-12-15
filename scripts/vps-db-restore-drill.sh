@@ -61,7 +61,7 @@ else
 fi | docker exec -i "$SQL_CONTAINER" sh -c "cat > '$CONTAINER_DIR/$WORK'"
 
 # The logical file names come from the backup itself, so MOVE works whatever they are called.
-FILES="$(sa_sqlcmd -h -1 -W -s '|' -Q "SET NOCOUNT ON; RESTORE FILELISTONLY FROM DISK = N'$CONTAINER_DIR/$WORK';" |
+FILES="$(sa_sqlcmd -h -1 -W -w 65535 -s '|' -Q "SET NOCOUNT ON; RESTORE FILELISTONLY FROM DISK = N'$CONTAINER_DIR/$WORK';" |
   awk -F'|' 'NF > 2 { print $1 "|" $3 }')"
 MOVES=""
 while IFS='|' read -r logical type; do

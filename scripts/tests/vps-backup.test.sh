@@ -13,7 +13,8 @@ cat > "$T/bin/docker" <<'STUB'
 echo "docker $*" >> "$STUB_LOG"
 case "$*" in
   *"SELECT CASE WHEN DB_ID"*) echo 1 ;;
-  *FILELISTONLY*) printf '%s\n' "$STUB_LOGICAL_NAMES" ;;
+  *"-w 65535"*FILELISTONLY*) printf '%s\n' "$STUB_LOGICAL_NAMES" ;;
+  *FILELISTONLY*) printf '%s\n' "$STUB_LOGICAL_NAMES" | fold -w 80 ;;
   *" cat /var/opt/mssql/backup/"*) printf 'PLAINTEXT' ;;
   *"sh -c cat >"*) cat > /dev/null ;;
 esac
@@ -78,6 +79,12 @@ reset
 rc=0; "$REPO/scripts/vps-db-restore-drill.sh" "$T/good.bak.gz" >/dev/null 2>&1 || rc=$?
 [[ $rc -eq 0 ]] && grep -q 'RESTORE DATABASE' "$STUB_LOG" && r=ok || r=bad
 check "drill accepts normal logical names" "$r"
+
+reset
+long="EvangelionERPV2_$(printf 'x%.0s' {1..60})"
+rc=0; STUB_LOGICAL_NAMES="$long|/var/opt/mssql/data/$long.mdf|D" "$REPO/scripts/vps-db-restore-drill.sh" "$T/good.bak.gz" >/dev/null 2>&1 || rc=$?
+[[ $rc -eq 0 ]] && grep -q "MOVE N'$long' TO" "$STUB_LOG" && r=ok || r=bad
+check "drill keeps a row wider than 80 columns on one line" "$r"
 
 reset; : > "$T/enc.bak.gz.gpg"
 rc=0; "$REPO/scripts/vps-db-restore-drill.sh" "$T/enc.bak.gz.gpg" >/dev/null 2>&1 || rc=$?
