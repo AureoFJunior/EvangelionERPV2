@@ -124,7 +124,7 @@ public sealed class StripeSavedCardProvider(AWSKMSKeyProvider secrets, IConfigur
         var apiKey = await secrets.GetKMSKeyAsync(secretName, cancellationToken);
         if (!apiKey.StartsWith("sk_test_", StringComparison.Ordinal))
             throw new InvalidOperationException("Stripe saved cards require a test-mode API key.");
-        return stripeClient ?? new StripeClient(apiKey);
+        return stripeClient ?? StripeClients.Create(apiKey);
     }
 
     private static StripeSetupIntentSnapshot Snapshot(SetupIntent intent) => new(

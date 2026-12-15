@@ -87,6 +87,14 @@ public sealed class StripeCheckoutProviderTests
     }
 
     [Fact]
+    public void ServerSideStripeClients_RetryANetworkFailureOnce()
+    {
+        var client = Assert.IsType<StripeClient>(StripeClients.Create("sk_test_checkout"));
+
+        Assert.Equal(1, Assert.IsType<SystemNetHttpClient>(client.HttpClient).MaxNetworkRetries);
+    }
+
+    [Fact]
     public async Task AnInjectedClient_IsStillRefusedWithALiveKey()
     {
         var client = new Mock<IStripeClient>(MockBehavior.Strict);

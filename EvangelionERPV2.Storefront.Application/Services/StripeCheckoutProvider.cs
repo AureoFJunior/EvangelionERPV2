@@ -199,7 +199,7 @@ public sealed class StripeCheckoutProvider(AWSKMSKeyProvider secrets, IConfigura
         var key = await secrets.GetKMSKeyAsync(secretName, cancellationToken);
         if (!key.StartsWith("sk_test_", StringComparison.Ordinal))
             throw new InvalidOperationException("Stripe Checkout requires a test-mode API key.");
-        return stripeClient ?? new StripeClient(key);
+        return stripeClient ?? StripeClients.Create(key);
     }
 
     private static string? CheckoutIdOf(Dictionary<string, string>? metadata) =>
