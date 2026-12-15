@@ -92,7 +92,11 @@ rollback() {
   # An empty previous value would let compose fall back to the Docker Hub :latest default; keeping
   # this release's tag for that key is the lesser evil.
   for key in "${!PREVIOUS_IMAGES[@]}"; do
-    [[ -z "${PREVIOUS_IMAGES[$key]}" ]] || set_env "$key" "${PREVIOUS_IMAGES[$key]}"
+    if [[ -n "${PREVIOUS_IMAGES[$key]}" ]]; then
+      set_env "$key" "${PREVIOUS_IMAGES[$key]}"
+    else
+      echo "WARNING: $key had no previous value; it stays on ${IMAGES[$key]} from the failed release." >&2
+    fi
     unset "$key"
   done
   ln -sfn "$PREVIOUS" "$APP_DIR/current"
