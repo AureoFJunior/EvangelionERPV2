@@ -413,6 +413,36 @@ public sealed class SaasBillingServiceTests : IDisposable
         Assert.Equal(("cus_linked", "sub_linked"), (saved.SaasStripeCustomerId, saved.SaasStripeSubscriptionId));
     }
 
+    private static string ExpiredCheckoutEvent(string eventId, Guid enterpriseId) => """
+        {"id":"EVT","object":"event","api_version":"2020-08-27","created":1800000300,"type":"checkout.session.expired","request":null,
+         "data":{"object":{"id":"cs_abandoned","object":"checkout.session","mode":"subscription","customer":"cus_saas","subscription":null,
+         "client_reference_id":"ENTERPRISE"}}}
+        """.Replace("EVT", eventId).Replace("ENTERPRISE", enterpriseId.ToString());
+
+    [Fact]
+    public async Task Webhook_AbandonedCheckoutExpiring_LeavesAnActiveSubscriptionAlone()
+    {
+        var enterprise = await SeedEnterpriseAsync("active");
+        var payload = ExpiredCheckoutEvent("evt_cs_expired_active", enterprise.Id);
+
+        await Service().HandleWebhookAsync(payload, Sign(payload), CancellationToken.None);
+
+        var saved = await ReloadAsync(enterprise.Id);
+        Assert.Equal(("active", "sub_saas"), (saved.SaasSubscriptionStatus, saved.SaasStripeSubscriptionId));
+    }
+
+    [Fact]
+    public async Task Webhook_ExpiredCheckoutWithoutASubscription_MarksItIncompleteExpired()
+    {
+        var enterprise = new Enterprise { Id = Guid.NewGuid(), Name = "Tenant", Email = "t@example.com", IsActive = true, SaasStripeCustomerId = "cus_saas" };
+        await _db.SeedAsync(enterprise);
+        var payload = ExpiredCheckoutEvent("evt_cs_expired_new", enterprise.Id);
+
+        await Service().HandleWebhookAsync(payload, Sign(payload), CancellationToken.None);
+
+        Assert.Equal("incomplete_expired", (await ReloadAsync(enterprise.Id)).SaasSubscriptionStatus);
+    }
+
     [Fact]
     public async Task Webhook_RefusesABadSignature()
     {

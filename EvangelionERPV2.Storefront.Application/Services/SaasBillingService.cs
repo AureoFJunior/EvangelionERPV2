@@ -260,12 +260,13 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
         DateTime? periodEnd = null;
         var cancelAtPeriodEnd = false;
         string? interval = null;
+        var checkoutExpired = false;
 
         if (stripeEvent.Data.Object is Session session && session.Mode == "subscription")
         {
             customerId = session.CustomerId;
             subscriptionId = session.SubscriptionId;
-            if (stripeEvent.Type == "checkout.session.expired") status = "incomplete_expired";
+            checkoutExpired = stripeEvent.Type == "checkout.session.expired";
             if (Guid.TryParse(session.ClientReferenceId, out var id))
                 enterprise = await context.Enterprise.IgnoreQueryFilters().SingleOrDefaultAsync(row => row.Id == id, cancellationToken);
         }
@@ -280,6 +281,7 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
         }
         if (enterprise is null && !string.IsNullOrWhiteSpace(customerId))
             enterprise = await context.Enterprise.IgnoreQueryFilters().SingleOrDefaultAsync(row => row.SaasStripeCustomerId == customerId, cancellationToken);
+        if (checkoutExpired && string.IsNullOrWhiteSpace(enterprise?.SaasStripeSubscriptionId)) status = "incomplete_expired";
 
         if (enterprise is not null && (enterprise.SaasStripeLastEventCreatedUtc is null || createdAt >= enterprise.SaasStripeLastEventCreatedUtc))
         {
