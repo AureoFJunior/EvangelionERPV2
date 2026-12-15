@@ -4099,6 +4099,9 @@ namespace EvangelionERPV2.Shared.Migrations
                     b.Property<int>("SettleAttempts")
                         .HasColumnType("int");
 
+                    b.Property<DateTime?>("SettlingUntil")
+                        .HasColumnType("datetime2");
+
                     b.Property<Guid?>("ShopperId")
                         .HasColumnType("uniqueidentifier");
 

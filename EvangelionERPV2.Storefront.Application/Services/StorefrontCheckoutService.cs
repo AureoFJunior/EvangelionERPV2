@@ -377,7 +377,45 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
         /// other reason gets no outcome: the checkout stays Settling and the next read or settle retries it
         /// (review spec L1).
         /// </summary>
+        /// <summary>How long one settle run holds its checkout; a run that dies is taken over after this.</summary>
+        public static readonly TimeSpan SettleClaim = TimeSpan.FromMinutes(2);
+
+        /// <summary>
+        /// Settles only while holding the checkout's claim, so the webhook, a shopper's read and the sweep never settle
+        /// one checkout at once. Another run holding it means this one returns the checkout as it stands.
+        /// </summary>
         private async Task<StorefrontCheckout> SettleAsync(Guid id, bool refundLastStore, CancellationToken cancellationToken = default)
+        {
+            var now = Now;
+            var until = now + SettleClaim;
+            var claimed = await _context.StorefrontCheckout
+                .Where(c => c.Id == id && (c.SettlingUntil == null || c.SettlingUntil < now))
+                .ExecuteUpdateAsync(set => set.SetProperty(c => c.SettlingUntil, until), CancellationToken.None);
+            if (claimed == 0)
+            {
+                Log.Logger.Information("Limen checkout [{CheckoutId}] is being settled by another run; skipped", id);
+                return await _context.StorefrontCheckout.AsNoTracking().FirstAsync(c => c.Id == id, CancellationToken.None);
+            }
+
+            try
+            {
+                return await SettleClaimedAsync(id, refundLastStore, cancellationToken);
+            }
+            finally
+            {
+                try
+                {
+                    await _context.StorefrontCheckout.Where(c => c.Id == id && c.SettlingUntil == until)
+                        .ExecuteUpdateAsync(set => set.SetProperty(c => c.SettlingUntil, (DateTime?)null), CancellationToken.None);
+                }
+                catch (Exception release)
+                {
+                    Log.Logger.Error(release, "Limen checkout [{CheckoutId}] could not release its settle claim; it lapses on its own", id);
+                }
+            }
+        }
+
+        private async Task<StorefrontCheckout> SettleClaimedAsync(Guid id, bool refundLastStore, CancellationToken cancellationToken)
         {
             try
             {

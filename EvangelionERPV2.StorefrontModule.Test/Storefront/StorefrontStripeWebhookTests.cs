@@ -496,6 +496,67 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
     }
 
     [Fact]
+    public async Task ASecondSettleOfTheSameCheckout_WhileOneRuns_IsSkipped()
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync();
+        TransfersSucceed();
+        var second = Service();
+        var fees = 0;
+        int? skippedTried = null;
+        _stripe.Setup(provider => provider.GetChargeFeeAsync("pi_1", It.IsAny<CancellationToken>()))
+            .Returns(async () =>
+            {
+                if (++fees == 1)
+                    skippedTried = await second.RetryStuckSettlementsAsync(TimeSpan.Zero, CancellationToken.None);
+                return 1000L;
+            });
+        Delivers("paid", Paid(checkout));
+
+        await Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None);
+
+        using var context = _database.CreateContext();
+        var saved = await context.StorefrontCheckout.SingleAsync();
+        Assert.Equal((1, 2, (int)StorefrontCheckoutStatus.Paid, 1, (DateTime?)null),
+            (skippedTried, fees, saved.Status, saved.SettleAttempts, saved.SettlingUntil));
+        Assert.Equal(2, await context.StorefrontPaymentTransfers.CountAsync());
+    }
+
+    [Fact]
+    public async Task AClaimLeftByARunThatDied_LapsesAndTheNextRunSettles()
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync();
+        using (var context = _database.CreateContext())
+            await context.StorefrontCheckout.ExecuteUpdateAsync(set => set
+                .SetProperty(c => c.Status, (int)StorefrontCheckoutStatus.Settling)
+                .SetProperty(c => c.UpdatedAt, new DateTime(2026, 9, 30, 11, 0, 0))
+                .SetProperty(c => c.SettlingUntil, new DateTime(2026, 9, 30, 11, 59, 0)));
+        TransfersSucceed();
+
+        Assert.Equal(1, await Service().RetryStuckSettlementsAsync(TimeSpan.Zero, CancellationToken.None));
+
+        using var check = _database.CreateContext();
+        Assert.Equal((int)StorefrontCheckoutStatus.Paid, (await check.StorefrontCheckout.SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task ASettleWhileAnotherRunHoldsTheClaim_ChangesNothing()
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync();
+        using (var context = _database.CreateContext())
+            await context.StorefrontCheckout.ExecuteUpdateAsync(set => set
+                .SetProperty(c => c.Status, (int)StorefrontCheckoutStatus.Settling)
+                .SetProperty(c => c.UpdatedAt, new DateTime(2026, 9, 30, 11, 0, 0))
+                .SetProperty(c => c.SettlingUntil, new DateTime(2026, 9, 30, 12, 1, 0)));
+
+        var read = await Service().GetAsync(checkout.Id);
+
+        Assert.Equal(StorefrontCheckoutStatus.Settling, read!.Status);
+        using var check = _database.CreateContext();
+        Assert.Equal(0, (await check.StorefrontCheckout.SingleAsync()).SettleAttempts);
+        Assert.Empty(await check.Order.ToListAsync());
+    }
+
+    [Fact]
     public async Task ASettlementThatKeepsThrowing_CountsEachAttempt_StopsBeingSweptAtTheLimit_AndAlertsThePlatformOnce()
     {
         var (_, _, checkout) = await StripeCheckoutAsync();

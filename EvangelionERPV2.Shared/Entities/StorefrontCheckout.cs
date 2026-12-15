@@ -63,6 +63,9 @@ namespace EvangelionERPV2.Shared.Entities
         /// <summary>How many times the orders of this paid checkout were attempted.</summary>
         public int SettleAttempts { get; set; }
 
+        /// <summary>A settle run holds the checkout until then; another run skips it meanwhile.</summary>
+        public DateTime? SettlingUntil { get; set; }
+
         /// <summary>No money moved: the test-mode simulator settled it.</summary>
         public bool Simulated { get; set; }
 
