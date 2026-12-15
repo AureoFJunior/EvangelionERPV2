@@ -136,6 +136,64 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
     }
 
     [Fact]
+    public async Task ResumePayment_HandsBackTheStillOpenSession_WithoutOpeningAnother()
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync();
+        _stripe.Setup(provider => provider.GetSessionAsync("cs_1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StripeCheckoutSessionSnapshot("cs_1", "https://checkout.stripe.com/cs_1", "cs_1_secret", "pi_1", "unpaid", "open"));
+
+        var resumed = await Service().ResumePaymentAsync(checkout.Id);
+
+        Assert.Equal(("cs_1_secret", "https://checkout.stripe.com/cs_1"), (resumed!.PaymentClientSecret, resumed.PaymentUrl));
+        _stripe.Verify(provider => provider.CreateSessionAsync(It.IsAny<StorefrontCheckout>(), It.IsAny<StorefrontQuoteDTO>(),
+            It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ResumePayment_ReplacesAnExpiredSession_OnTheSameCheckout()
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync();
+        _stripe.Setup(provider => provider.GetSessionAsync("cs_1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StripeCheckoutSessionSnapshot("cs_1", "https://checkout.stripe.com/cs_1", null, "pi_1", "unpaid", "expired"));
+        string? replacing = null;
+        _stripe.Setup(provider => provider.CreateSessionAsync(It.Is<StorefrontCheckout>(c => c.Id == checkout.Id), It.IsAny<StorefrontQuoteDTO>(),
+                It.IsAny<string>(), null, It.IsAny<CancellationToken>()))
+            .Callback((StorefrontCheckout c, StorefrontQuoteDTO _, string _, string? _, CancellationToken _) => replacing = c.StripeCheckoutSessionId)
+            .ReturnsAsync(new StripeCheckoutSessionSnapshot("cs_2", "https://checkout.stripe.com/cs_2", "cs_2_secret", "pi_2", "unpaid", "open"));
+
+        var resumed = await Service().ResumePaymentAsync(checkout.Id);
+
+        Assert.Equal(("cs_2_secret", "cs_1"), (resumed!.PaymentClientSecret, replacing));
+        using var context = _database.CreateContext();
+        var saved = await context.StorefrontCheckout.SingleAsync();
+        Assert.Equal(("cs_2", "pi_2", checkout.Id), (saved.StripeCheckoutSessionId, saved.StripePaymentIntentId, saved.Id));
+    }
+
+    [Fact]
+    public async Task ResumePayment_GivesNoSecret_OnceTheCheckoutIsNoLongerAwaitingPayment_AndNothingForAnUnknownId()
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync();
+        using (var context = _database.CreateContext())
+            await context.StorefrontCheckout.ExecuteUpdateAsync(set => set.SetProperty(c => c.Status, (int)StorefrontCheckoutStatus.Expired));
+
+        var resumed = await Service().ResumePaymentAsync(checkout.Id);
+
+        Assert.Null(resumed!.PaymentClientSecret);
+        Assert.Null(await Service().ResumePaymentAsync(Guid.NewGuid()));
+        _stripe.Verify(provider => provider.GetSessionAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ResumePayment_GivesNoSecret_ForASessionStripeAlreadyCompleted()
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync();
+        _stripe.Setup(provider => provider.GetSessionAsync("cs_1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StripeCheckoutSessionSnapshot("cs_1", "https://checkout.stripe.com/cs_1", "cs_1_secret", "pi_1", "paid", "complete"));
+
+        Assert.Null((await Service().ResumePaymentAsync(checkout.Id))!.PaymentClientSecret);
+    }
+
+    [Fact]
     public async Task DuplicateDelivery_IsAcknowledgedWithoutSettlingTwice()
     {
         var (_, _, checkout) = await StripeCheckoutAsync();

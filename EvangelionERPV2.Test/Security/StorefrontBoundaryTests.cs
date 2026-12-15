@@ -105,6 +105,7 @@ public sealed class StorefrontBoundaryTests
         Assert.IsType<ConflictObjectResult>(await controller.CreateCheckout(request));
         Assert.IsType<NotFoundResult>(await controller.GetCheckout(id));
         Assert.IsType<NotFoundResult>(await controller.RenewPix(id));
+        Assert.IsType<NotFoundResult>(await controller.ResumePayment(id));
         Assert.IsType<NotFoundResult>(await controller.Simulate(id, new(StorefrontSimulatedOutcome.Approve)));
         Assert.IsType<OkObjectResult>(await controller.Purchases(id));
         Assert.IsType<NotFoundResult>(await controller.Purchase(id));

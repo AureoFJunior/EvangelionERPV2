@@ -227,6 +227,28 @@ public sealed class StripeCheckoutProviderTests
     }
 
     [Fact]
+    public async Task CreateSession_ReplacingAnExpiredSession_UsesAKeyTiedToThatSession_AndGetSessionReadsItsStatus()
+    {
+        var checkout = new StorefrontCheckout
+        {
+            Id = Guid.NewGuid(), Email = "ana@example.com", PaymentMethod = (int)StorefrontPaymentMethod.Pix, TotalValue = 99m,
+            StripeCheckoutSessionId = "cs_expired"
+        };
+        var client = new Mock<IStripeClient>(MockBehavior.Strict);
+        string? idempotencyKey = null;
+        Captures(client, HttpMethod.Post, "/v1/checkout/sessions", new Session { Id = "cs_new", Status = "open" },
+            request => idempotencyKey = request.IdempotencyKey);
+        Returns(client, HttpMethod.Get, "/v1/checkout/sessions/cs_expired", new Session { Id = "cs_expired", Status = "expired" });
+
+        var created = await ProviderWith(client.Object).CreateSessionAsync(checkout, NoQuote, "https://limen.example", null, CancellationToken.None);
+        var read = await ProviderWith(client.Object, enabled: false).GetSessionAsync("cs_expired", CancellationToken.None);
+
+        Assert.Equal(("cs_new", "open"), (created.Id, created.Status));
+        Assert.Equal($"limen-checkout-session:{checkout.Id:N}:cs_expired", idempotencyKey);
+        Assert.Equal(("cs_expired", "expired"), (read.Id, read.Status));
+    }
+
+    [Fact]
     public async Task CreateSession_ForAGuestPix_UsesTheirEmailAndNoSavedCards()
     {
         var checkout = new StorefrontCheckout { Id = Guid.NewGuid(), Email = "guest@example.com", PaymentMethod = (int)StorefrontPaymentMethod.Pix, TotalValue = 99m };

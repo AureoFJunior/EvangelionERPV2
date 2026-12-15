@@ -27,6 +27,9 @@ namespace EvangelionERPV2.StorefrontModule.Application.Interface
 
         Task<StorefrontCheckoutDTO?> RenewPixAsync(Guid id);
 
+        /// <summary>The checkout with its Stripe session's secret while that session is open; an expired session is replaced once.</summary>
+        Task<StorefrontCheckoutDTO?> ResumePaymentAsync(Guid id);
+
         Task<StorefrontCheckoutDTO?> SimulateAsync(Guid id, StorefrontSimulatedOutcome outcome);
 
         Task<IReadOnlyList<StorefrontPurchaseDTO>> ListPurchasesAsync(Guid shopperId);

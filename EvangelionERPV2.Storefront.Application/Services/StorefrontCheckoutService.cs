@@ -221,28 +221,54 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
 
             if (_stripeCheckoutEnabled)
             {
-                var stripeCustomerId = request.ShopperId is { } shopperId
-                    ? await _context.StorefrontPaymentProfile.AsNoTracking()
-                        .Where(profile => profile.ShopperId == shopperId && !profile.IsDeleting)
-                        .Select(profile => profile.StripeCustomerId).SingleOrDefaultAsync()
-                    : null;
-                var deletingProfile = request.ShopperId is { } deletingShopperId && await _context.StorefrontPaymentProfile
-                    .AnyAsync(profile => profile.ShopperId == deletingShopperId && profile.IsDeleting);
-                if (deletingProfile) throw new InvalidOperationException("Saved payment account cleanup is in progress.");
-                var session = await _stripeCheckout!.CreateSessionAsync(checkout, quote, _stripeSiteUrl!, stripeCustomerId, CancellationToken.None);
-                checkout.StripeCheckoutSessionId = session.Id;
-                checkout.StripePaymentIntentId = session.PaymentIntentId;
-                checkout.StripePaymentStatus = session.PaymentStatus;
-                await _context.SaveChangesAsync();
-                return new StorefrontCheckoutResultDTO(ToDto(checkout) with
-                {
-                    PaymentUrl = session.Url,
-                    PaymentClientSecret = session.ClientSecret,
-                    PaymentPublishableKey = _configuration["Storefront:SavedCards:StripeTest:PublishableKey"]
-                }, null);
+                var session = await OpenStripeSessionAsync(checkout, quote);
+                return new StorefrontCheckoutResultDTO(WithSession(checkout, session), null);
             }
 
             return new StorefrontCheckoutResultDTO(ToDto(checkout), null);
+        }
+
+        private async Task<StripeCheckoutSessionSnapshot> OpenStripeSessionAsync(StorefrontCheckout checkout, StorefrontQuoteDTO quote)
+        {
+            var stripeCustomerId = checkout.ShopperId is { } shopperId
+                ? await _context.StorefrontPaymentProfile.AsNoTracking()
+                    .Where(profile => profile.ShopperId == shopperId && !profile.IsDeleting)
+                    .Select(profile => profile.StripeCustomerId).SingleOrDefaultAsync()
+                : null;
+            var deletingProfile = checkout.ShopperId is { } deletingShopperId && await _context.StorefrontPaymentProfile
+                .AnyAsync(profile => profile.ShopperId == deletingShopperId && profile.IsDeleting);
+            if (deletingProfile) throw new InvalidOperationException("Saved payment account cleanup is in progress.");
+            var session = await _stripeCheckout!.CreateSessionAsync(checkout, quote, _stripeSiteUrl!, stripeCustomerId, CancellationToken.None);
+            checkout.StripeCheckoutSessionId = session.Id;
+            checkout.StripePaymentIntentId = session.PaymentIntentId;
+            checkout.StripePaymentStatus = session.PaymentStatus;
+            await _context.SaveChangesAsync();
+            return session;
+        }
+
+        private StorefrontCheckoutDTO WithSession(StorefrontCheckout checkout, StripeCheckoutSessionSnapshot session) => ToDto(checkout) with
+        {
+            PaymentUrl = session.Url,
+            PaymentClientSecret = session.ClientSecret,
+            PaymentPublishableKey = _configuration["Storefront:SavedCards:StripeTest:PublishableKey"]
+        };
+
+        public async Task<StorefrontCheckoutDTO?> ResumePaymentAsync(Guid id)
+        {
+            var checkout = await _context.StorefrontCheckout.FirstOrDefaultAsync(c => c.Id == id);
+            if (checkout == null)
+                return null;
+            if (_stripeCheckout is null || checkout.StripeCheckoutSessionId is not { } sessionId ||
+                checkout.Status != (int)StorefrontCheckoutStatus.AwaitingPayment)
+                return ToDto(checkout);
+
+            var session = await _stripeCheckout.GetSessionAsync(sessionId, CancellationToken.None);
+            if (session.Status == "expired" && _stripeCheckoutEnabled)
+            {
+                checkout.UpdatedAt = Now;
+                session = await OpenStripeSessionAsync(checkout, Read<StorefrontQuoteDTO>(checkout.QuoteJson));
+            }
+            return session.Status == "open" ? WithSession(checkout, session) : ToDto(checkout);
         }
 
         public async Task<StorefrontCheckoutDTO?> GetAsync(Guid id)

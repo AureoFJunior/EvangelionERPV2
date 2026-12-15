@@ -296,6 +296,13 @@ namespace EvangelionERPV2.Web.Controllers
         public async Task<IActionResult> RenewPix(Guid id) =>
             await _checkoutService.RenewPixAsync(id) is { } checkout ? Ok(checkout) : NotFound();
 
+        [HttpPost("{id:guid}")]
+        [Authorize(Policy = "rbac:" + RbacPermissions.Storefront.Checkout)]
+        [ProducesResponseType(typeof(StorefrontCheckoutDTO), 200)]
+        [ProducesResponseType(404)]
+        public async Task<IActionResult> ResumePayment(Guid id) =>
+            await _checkoutService.ResumePaymentAsync(id) is { } checkout ? Ok(checkout) : NotFound();
+
         /// <summary>Test mode only (<c>Storefront:SimulatePayments</c>): settles a checkout as the payment provider would.</summary>
         [HttpPost("{id:guid}")]
         [Authorize(Policy = "rbac:" + RbacPermissions.Storefront.Checkout)]

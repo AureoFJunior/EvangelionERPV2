@@ -59,10 +59,17 @@ public sealed class StripeCheckoutProvider(AWSKMSKeyProvider secrets, IConfigura
                 TransferGroup = TransferGroup(checkout.Id),
                 Metadata = new Dictionary<string, string> { ["checkout_id"] = checkout.Id.ToString() }
             }
-        }, new RequestOptions { IdempotencyKey = $"limen-checkout-session:{checkout.Id:N}" }, cancellationToken);
+        }, new RequestOptions { IdempotencyKey = $"limen-checkout-session:{checkout.Id:N}{(checkout.StripeCheckoutSessionId is { } previous ? $":{previous}" : "")}" },
+            cancellationToken);
 
-        return new StripeCheckoutSessionSnapshot(session.Id, session.Url, session.ClientSecret, session.PaymentIntentId, session.PaymentStatus ?? "unpaid");
+        return Snapshot(session);
     }
+
+    public async Task<StripeCheckoutSessionSnapshot> GetSessionAsync(string sessionId, CancellationToken cancellationToken) =>
+        Snapshot(await new SessionService(await CreateStoredCheckoutClientAsync(cancellationToken)).GetAsync(sessionId, cancellationToken: cancellationToken));
+
+    private static StripeCheckoutSessionSnapshot Snapshot(Session session) =>
+        new(session.Id, session.Url, session.ClientSecret, session.PaymentIntentId, session.PaymentStatus ?? "unpaid", session.Status);
 
     public async Task<StripeCheckoutWebhookSnapshot> VerifyWebhookAsync(string payload, string signature, CancellationToken cancellationToken)
     {
