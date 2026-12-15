@@ -989,6 +989,9 @@ namespace EvangelionERPV2.Shared.Migrations
                     b.Property<DateTime?>("SaasStripeLastEventCreatedUtc")
                         .HasColumnType("datetime2");
 
+                    b.Property<DateTime?>("SaasStripeLastSubscriptionEventCreatedUtc")
+                        .HasColumnType("datetime2");
+
                     b.Property<string>("SaasStripeSubscriptionId")
                         .HasMaxLength(64)
                         .HasColumnType("nvarchar(64)");

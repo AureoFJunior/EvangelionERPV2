@@ -444,6 +444,28 @@ public sealed class SaasBillingServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Webhook_SubscriptionEventOlderThanALaterCheckoutEvent_IsStillApplied()
+    {
+        var enterprise = new Enterprise { Id = Guid.NewGuid(), Name = "Tenant", Email = "t@example.com", IsActive = true };
+        await _db.SeedAsync(enterprise);
+        var checkout = """
+            {"id":"evt_cs_first","object":"event","api_version":"2020-08-27","created":1800000200,"type":"checkout.session.completed","request":null,
+             "data":{"object":{"id":"cs_saas","object":"checkout.session","mode":"subscription","customer":"cus_saas","subscription":"sub_saas",
+             "client_reference_id":"ENTERPRISE"}}}
+            """.Replace("ENTERPRISE", enterprise.Id.ToString());
+        var subscription = SubscriptionEvent("evt_sub_late", "customer.subscription.created", 1_800_000_100, "active", cancelAtPeriodEnd: true);
+        var olderSubscription = SubscriptionEvent("evt_sub_older", "customer.subscription.created", 1_800_000_050, "incomplete");
+
+        await Service().HandleWebhookAsync(checkout, Sign(checkout), CancellationToken.None);
+        await Service().HandleWebhookAsync(subscription, Sign(subscription), CancellationToken.None);
+        await Service().HandleWebhookAsync(checkout.Replace("evt_cs_first", "evt_cs_again"), Sign(checkout.Replace("evt_cs_first", "evt_cs_again")), CancellationToken.None);
+        await Service().HandleWebhookAsync(olderSubscription, Sign(olderSubscription), CancellationToken.None);
+
+        var saved = await ReloadAsync(enterprise.Id);
+        Assert.Equal(("active", true), (saved.SaasSubscriptionStatus, saved.SaasSubscriptionCancelAtPeriodEnd));
+    }
+
+    [Fact]
     public async Task Webhook_RefusesABadSignature()
     {
         var payload = SubscriptionEvent("evt_forged", "customer.subscription.updated", 1_800_000_000, "active");

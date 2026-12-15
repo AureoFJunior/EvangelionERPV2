@@ -283,16 +283,22 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
             enterprise = await context.Enterprise.IgnoreQueryFilters().SingleOrDefaultAsync(row => row.SaasStripeCustomerId == customerId, cancellationToken);
         if (checkoutExpired && string.IsNullOrWhiteSpace(enterprise?.SaasStripeSubscriptionId)) status = "incomplete_expired";
 
-        if (enterprise is not null && (enterprise.SaasStripeLastEventCreatedUtc is null || createdAt >= enterprise.SaasStripeLastEventCreatedUtc))
+        var isSubscriptionEvent = stripeEvent.Data.Object is Subscription;
+        var lastApplied = isSubscriptionEvent ? enterprise?.SaasStripeLastSubscriptionEventCreatedUtc : enterprise?.SaasStripeLastEventCreatedUtc;
+        if (enterprise is not null && (lastApplied is null || createdAt >= lastApplied))
         {
             if (!string.IsNullOrWhiteSpace(customerId)) enterprise.SaasStripeCustomerId = customerId;
             if (!string.IsNullOrWhiteSpace(subscriptionId)) enterprise.SaasStripeSubscriptionId = subscriptionId;
             if (!string.IsNullOrWhiteSpace(status)) enterprise.SaasSubscriptionStatus = status;
             if (periodEnd.HasValue) enterprise.SaasSubscriptionPeriodEndUtc = periodEnd;
-            enterprise.SaasSubscriptionCancelAtPeriodEnd = cancelAtPeriodEnd;
             if (!string.IsNullOrWhiteSpace(interval)) enterprise.SaasSubscriptionInterval = interval;
-            if (stripeEvent.Type == "customer.subscription.deleted") enterprise.SaasSubscriptionStatus = "canceled";
-            enterprise.SaasStripeLastEventCreatedUtc = createdAt;
+            if (isSubscriptionEvent)
+            {
+                enterprise.SaasSubscriptionCancelAtPeriodEnd = cancelAtPeriodEnd;
+                if (stripeEvent.Type == "customer.subscription.deleted") enterprise.SaasSubscriptionStatus = "canceled";
+                enterprise.SaasStripeLastSubscriptionEventCreatedUtc = createdAt;
+            }
+            else enterprise.SaasStripeLastEventCreatedUtc = createdAt;
         }
 
         await context.SaveChangesAsync(cancellationToken);

@@ -53,6 +53,7 @@ namespace EvangelionERPV2.Shared.Entities
         public DateTime? SaasSubscriptionPeriodEndUtc { get; set; }
         public bool SaasSubscriptionCancelAtPeriodEnd { get; set; }
         public DateTime? SaasStripeLastEventCreatedUtc { get; set; }
+        public DateTime? SaasStripeLastSubscriptionEventCreatedUtc { get; set; }
 
         /// <summary>
         /// Whether that account may actually take PIX.
