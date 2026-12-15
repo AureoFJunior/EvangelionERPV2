@@ -491,18 +491,7 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                     }
                     catch (StripeAdoptionMismatchException mismatch)
                     {
-                        Log.Logger.Fatal(mismatch, "Limen checkout [{CheckoutId}]: Stripe holds a payment for {Store} that does not match its share",
-                            checkout.Id, stores[index].Name);
-                        try
-                        {
-                            await AlertPlatformAsync("Pagamento da Limen divergente na Stripe",
-                                $"Na compra {checkout.Id}, a Stripe já tem um repasse ou estorno de {stores[index].Name} diferente do valor da loja: " +
-                                $"{mismatch.Message} Confira na Stripe; a compra fica em acerto até isso ser resolvido.");
-                        }
-                        catch (Exception alert)
-                        {
-                            Log.Logger.Error(alert, "Limen checkout [{CheckoutId}] could not alert the platform about the Stripe mismatch", checkout.Id);
-                        }
+                        await AlertMismatchOnceAsync(checkout.Id, stores[index].Name, mismatch);
                         throw;
                     }
                 }
@@ -720,6 +709,31 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                     $"ficou como {refund.Status} na Stripe. Estorne o valor manualmente.");
             }
             return null;
+        }
+
+        /// <summary>Alerts the platform the first time a checkout hits a Stripe mismatch; later retries only log.</summary>
+        private async Task AlertMismatchOnceAsync(Guid checkoutId, string store, StripeAdoptionMismatchException mismatch)
+        {
+            const string title = "Pagamento da Limen divergente na Stripe";
+            try
+            {
+                var reference = checkoutId.ToString();
+                if (await _context.Notification.IgnoreQueryFilters()
+                        .AnyAsync(n => n.EnterpriseId == _platformEnterpriseId && n.Title == title && n.Body.Contains(reference)))
+                {
+                    Log.Logger.Error(mismatch, "Limen checkout [{CheckoutId}]: the Stripe mismatch for {Store} persists; the platform was already alerted",
+                        checkoutId, store);
+                    return;
+                }
+                Log.Logger.Fatal(mismatch, "Limen checkout [{CheckoutId}]: Stripe holds a payment for {Store} that does not match its share", checkoutId, store);
+                await AlertPlatformAsync(title,
+                    $"Na compra {checkoutId}, a Stripe já tem um repasse ou estorno de {store} diferente do valor da loja: " +
+                    $"{mismatch.Message} Confira na Stripe; a compra fica em acerto até isso ser resolvido.");
+            }
+            catch (Exception alert)
+            {
+                Log.Logger.Error(alert, "Limen checkout [{CheckoutId}] could not alert the platform about the Stripe mismatch", checkoutId);
+            }
         }
 
         /// <summary>The platform's bell: a paid checkout whose orders still could not be created.</summary>

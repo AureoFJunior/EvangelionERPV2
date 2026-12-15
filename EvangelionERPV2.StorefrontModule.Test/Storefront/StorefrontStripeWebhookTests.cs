@@ -460,7 +460,7 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
     }
 
     [Fact]
-    public async Task AStripeTransferThatDoesNotMatchTheShare_FailsTheSettlement_AndAlertsThePlatform()
+    public async Task AStripeTransferThatDoesNotMatchTheShare_FailsEachSettlement_AndAlertsThePlatformOnce()
     {
         var (aurora, _, checkout) = await StripeCheckoutAsync();
         await SeedServiceAccountAsync();
@@ -469,6 +469,7 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
             .ThrowsAsync(new StripeAdoptionMismatchException("Stripe transfer tr_x is 1, the store's share is 9479."));
         Delivers("paid", Paid(checkout));
 
+        await Assert.ThrowsAsync<StripeAdoptionMismatchException>(() => Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None));
         await Assert.ThrowsAsync<StripeAdoptionMismatchException>(() => Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None));
 
         using var context = _database.CreateContext();
