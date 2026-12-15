@@ -186,4 +186,20 @@ namespace EvangelionERPV2.Web.FluentValidator
             RuleFor(x => x.File).NotEmpty().WithMessage("file is required.");
         }
     }
+
+    public sealed class StorefrontPaymentSetupRequestValidator : AbstractValidator<StorefrontPaymentSetupRequestDTO>
+    {
+        public StorefrontPaymentSetupRequestValidator()
+        {
+            RuleFor(x => x.ShopperId).NotEmpty();
+            RuleFor(x => x.RequestId).NotEmpty();
+            RuleFor(x => x.Consent).Equal(true);
+            RuleFor(x => x.Name).Must(name => name is null || name.Trim().Length <= 24).WithMessage("Card name must be 24 characters or fewer.");
+        }
+    }
+
+    public sealed class StorefrontPaymentConfirmRequestValidator : AbstractValidator<StorefrontPaymentConfirmRequestDTO>
+    {
+        public StorefrontPaymentConfirmRequestValidator() => RuleFor(x => x.SetupIntentId).MaximumLength(255);
+    }
 }
