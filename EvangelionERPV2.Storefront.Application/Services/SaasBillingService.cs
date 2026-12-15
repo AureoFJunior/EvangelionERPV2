@@ -283,27 +283,36 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
             enterprise = await context.Enterprise.IgnoreQueryFilters().SingleOrDefaultAsync(row => row.SaasStripeCustomerId == customerId, cancellationToken);
         if (checkoutExpired && string.IsNullOrWhiteSpace(enterprise?.SaasStripeSubscriptionId)) status = "incomplete_expired";
 
-        var isSubscriptionEvent = stripeEvent.Data.Object is Subscription;
-        var lastApplied = isSubscriptionEvent ? enterprise?.SaasStripeLastSubscriptionEventCreatedUtc : enterprise?.SaasStripeLastEventCreatedUtc;
-        if (enterprise is not null && (lastApplied is null || createdAt >= lastApplied))
+        if (enterprise is not null && stripeEvent.Data.Object is Subscription)
+        {
+            var nextStatus = stripeEvent.Type == "customer.subscription.deleted" ? "canceled" : NullIfBlank(status);
+            var nextCustomer = NullIfBlank(customerId);
+            var nextInterval = NullIfBlank(interval);
+            await context.Enterprise.IgnoreQueryFilters()
+                .Where(row => row.Id == enterprise.Id &&
+                    (row.SaasStripeLastSubscriptionEventCreatedUtc == null || row.SaasStripeLastSubscriptionEventCreatedUtc <= createdAt))
+                .ExecuteUpdateAsync(set => set
+                    .SetProperty(row => row.SaasStripeCustomerId, row => nextCustomer ?? row.SaasStripeCustomerId)
+                    .SetProperty(row => row.SaasStripeSubscriptionId, subscriptionId)
+                    .SetProperty(row => row.SaasSubscriptionStatus, row => nextStatus ?? row.SaasSubscriptionStatus)
+                    .SetProperty(row => row.SaasSubscriptionPeriodEndUtc, row => periodEnd ?? row.SaasSubscriptionPeriodEndUtc)
+                    .SetProperty(row => row.SaasSubscriptionInterval, row => nextInterval ?? row.SaasSubscriptionInterval)
+                    .SetProperty(row => row.SaasSubscriptionCancelAtPeriodEnd, cancelAtPeriodEnd)
+                    .SetProperty(row => row.SaasStripeLastSubscriptionEventCreatedUtc, createdAt), cancellationToken);
+        }
+        else if (enterprise is not null && (enterprise.SaasStripeLastEventCreatedUtc is null || createdAt >= enterprise.SaasStripeLastEventCreatedUtc))
         {
             if (!string.IsNullOrWhiteSpace(customerId)) enterprise.SaasStripeCustomerId = customerId;
             if (!string.IsNullOrWhiteSpace(subscriptionId)) enterprise.SaasStripeSubscriptionId = subscriptionId;
             if (!string.IsNullOrWhiteSpace(status)) enterprise.SaasSubscriptionStatus = status;
-            if (periodEnd.HasValue) enterprise.SaasSubscriptionPeriodEndUtc = periodEnd;
-            if (!string.IsNullOrWhiteSpace(interval)) enterprise.SaasSubscriptionInterval = interval;
-            if (isSubscriptionEvent)
-            {
-                enterprise.SaasSubscriptionCancelAtPeriodEnd = cancelAtPeriodEnd;
-                if (stripeEvent.Type == "customer.subscription.deleted") enterprise.SaasSubscriptionStatus = "canceled";
-                enterprise.SaasStripeLastSubscriptionEventCreatedUtc = createdAt;
-            }
-            else enterprise.SaasStripeLastEventCreatedUtc = createdAt;
+            enterprise.SaasStripeLastEventCreatedUtc = createdAt;
         }
 
         await context.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
+
+    private static string? NullIfBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
 
     private Task<Enterprise> GetEnterpriseAsync(Guid enterpriseId, CancellationToken cancellationToken) => context.Enterprise
         .SingleAsync(row => row.Id == enterpriseId && row.IsActive == true, cancellationToken);

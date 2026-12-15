@@ -131,6 +131,21 @@ public sealed class SaasBillingServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Webhook_TwoSubscriptionEventsAtOnce_LeaveTheNewerState_WhicheverSavesLast()
+    {
+        var enterprise = await SeedEnterpriseAsync();
+        var newer = SubscriptionEvent("evt_saas_race_newer", "customer.subscription.updated", 1_800_000_200, "past_due");
+        var older = SubscriptionEvent("evt_saas_race_older", "customer.subscription.updated", 1_800_000_100, "active");
+
+        await Task.WhenAll(
+            Task.Run(() => Service().HandleWebhookAsync(older, Sign(older), CancellationToken.None)),
+            Task.Run(() => Service().HandleWebhookAsync(newer, Sign(newer), CancellationToken.None)));
+
+        var saved = await ReloadAsync(enterprise.Id);
+        Assert.Equal(("past_due", new DateTime(2027, 1, 15, 8, 3, 20)), (saved.SaasSubscriptionStatus, saved.SaasStripeLastSubscriptionEventCreatedUtc));
+    }
+
+    [Fact]
     public async Task Webhook_SubscriptionDeletedMarksEnterpriseCanceled()
     {
         var enterprise = await SeedEnterpriseAsync("active");
