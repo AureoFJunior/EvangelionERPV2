@@ -22,7 +22,7 @@ public sealed class StorefrontPaymentMethodsController(IStorefrontPaymentMethodS
     [Authorize(Policy = "rbac:" + RbacPermissions.Storefront.Checkout)]
     [RequestSizeLimit(8 * 1024)]
     public async Task<ActionResult<StorefrontPaymentSetupDTO>> Setup(
-        StorefrontPaymentSetupRequestDTO request, CancellationToken cancellationToken)
+        [FromBody] StorefrontPaymentSetupRequestDTO request, CancellationToken cancellationToken)
     {
         try
         {
@@ -43,7 +43,7 @@ public sealed class StorefrontPaymentMethodsController(IStorefrontPaymentMethodS
     [Authorize(Policy = "rbac:" + RbacPermissions.Storefront.Checkout)]
     [RequestSizeLimit(8 * 1024)]
     public async Task<ActionResult<StorefrontPaymentMethodDTO>> Confirm(
-        StorefrontPaymentConfirmRequestDTO request, CancellationToken cancellationToken)
+        [FromBody] StorefrontPaymentConfirmRequestDTO request, CancellationToken cancellationToken)
     {
         try
         {
