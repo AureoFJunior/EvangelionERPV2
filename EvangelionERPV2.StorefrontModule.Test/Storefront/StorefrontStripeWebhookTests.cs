@@ -183,11 +183,12 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
         _stripe.Verify(provider => provider.GetSessionAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    private async Task<StorefrontCheckout> ExpiredByStripeAsync(Action<string>? replacing = null)
+    private async Task<StorefrontCheckout> ExpiredByStripeAsync(Action<string>? replacing = null,
+        StorefrontPaymentMethod method = StorefrontPaymentMethod.Card)
     {
-        var (_, _, checkout) = await StripeCheckoutAsync(method: StorefrontPaymentMethod.Card, installments: 3);
+        var (_, _, checkout) = await StripeCheckoutAsync(method: method, installments: method == StorefrontPaymentMethod.Card ? 3 : 1);
         Delivers("expired", new StripeCheckoutWebhookSnapshot("evt_expired", "checkout.session.expired", "cs_1", null, "unpaid",
-            StripeCheckoutProvider.ToMinor(checkout.TotalWithInterest!.Value), "brl", checkout.Id.ToString()));
+            StripeCheckoutProvider.ToMinor(checkout.TotalWithInterest ?? checkout.TotalValue), "brl", checkout.Id.ToString()));
         await Service().HandleStripeWebhookAsync("expired", "sig", CancellationToken.None);
         _stripe.Setup(provider => provider.GetSessionAsync("cs_1", It.IsAny<CancellationToken>()))
             .ReturnsAsync(new StripeCheckoutSessionSnapshot("cs_1", "https://checkout.stripe.com/cs_1", null, null, "unpaid", "expired"));
@@ -198,11 +199,13 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
         return checkout;
     }
 
-    [Fact]
-    public async Task ResumePayment_AfterStripesExpiredEvent_ReopensAStillValidCheckoutWithANewSession()
+    [Theory]
+    [InlineData(StorefrontPaymentMethod.Card)]
+    [InlineData(StorefrontPaymentMethod.Pix)]
+    public async Task ResumePayment_AfterStripesExpiredEvent_ReopensAStillValidCheckoutWithANewSession(StorefrontPaymentMethod method)
     {
         string? replacing = null;
-        var checkout = await ExpiredByStripeAsync(id => replacing = id);
+        var checkout = await ExpiredByStripeAsync(id => replacing = id, method);
         using (var before = _database.CreateContext())
             Assert.Equal((int)StorefrontCheckoutStatus.Expired, (await before.StorefrontCheckout.SingleAsync()).Status);
 
@@ -212,6 +215,7 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
         using var context = _database.CreateContext();
         var saved = await context.StorefrontCheckout.SingleAsync();
         Assert.Equal(((int)StorefrontCheckoutStatus.AwaitingPayment, "cs_2"), (saved.Status, saved.StripeCheckoutSessionId));
+        Assert.True(saved.PixExpiresAt is null || saved.PixExpiresAt > new DateTime(2026, 9, 30, 12, 0, 0));
     }
 
     public static TheoryData<string> CartChanges => new() { "price", "stock", "store" };
