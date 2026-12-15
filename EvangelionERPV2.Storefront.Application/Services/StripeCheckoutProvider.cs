@@ -69,7 +69,8 @@ public sealed class StripeCheckoutProvider(AWSKMSKeyProvider secrets, IConfigura
         Snapshot(await new SessionService(await CreateStoredCheckoutClientAsync(cancellationToken)).GetAsync(sessionId, cancellationToken: cancellationToken));
 
     private static StripeCheckoutSessionSnapshot Snapshot(Session session) =>
-        new(session.Id, session.Url, session.ClientSecret, session.PaymentIntentId, session.PaymentStatus ?? "unpaid", session.Status);
+        new(session.Id, session.Url, session.ClientSecret, session.PaymentIntentId, session.PaymentStatus ?? "unpaid", session.Status,
+            session.AmountTotal, session.Currency, CheckoutIdOf(session.Metadata), session.Mode);
 
     public async Task<StripeCheckoutWebhookSnapshot> VerifyWebhookAsync(string payload, string signature, CancellationToken cancellationToken)
     {

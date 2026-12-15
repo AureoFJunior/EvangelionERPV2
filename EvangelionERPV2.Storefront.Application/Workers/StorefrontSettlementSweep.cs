@@ -23,7 +23,9 @@ namespace EvangelionERPV2.StorefrontModule.Application.Workers
         protected override async Task RunPassAsync(CancellationToken stoppingToken)
         {
             using var scope = scopeFactory.CreateScope();
-            await scope.ServiceProvider.GetRequiredService<IStorefrontCheckoutService>().RetryStuckSettlementsAsync(StuckAfter, stoppingToken);
+            var checkouts = scope.ServiceProvider.GetRequiredService<IStorefrontCheckoutService>();
+            await checkouts.RetryStuckSettlementsAsync(StuckAfter, stoppingToken);
+            await checkouts.ReconcileAbandonedStripeCheckoutsAsync(stoppingToken);
         }
     }
 }

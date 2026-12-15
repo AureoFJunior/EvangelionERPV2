@@ -178,11 +178,6 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
         Assert.Equal((StorefrontCheckoutStatus.Expired, (string?)null), (resumed!.Status, resumed.PaymentClientSecret));
     }
 
-    private async Task SweepAsync() => await Service().CreateAsync(new StorefrontCheckoutRequestDTO([],
-        new StorefrontCustomerDTO("ana@example.com", "Ana Souza", "52998224725", "11987654321", false),
-        new StorefrontAddressDTO("01310100", "Avenida Paulista", "1000", null, "Bela Vista", "São Paulo", "SP"),
-        StorefrontPaymentMethod.Pix, 0m, null, 1));
-
     private async Task AgeAsync(Guid checkoutId, int hours)
     {
         using var context = _database.CreateContext();
@@ -191,44 +186,97 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
             .SetProperty(c => c.UpdatedAt, (DateTime?)null));
     }
 
+    private async Task<StorefrontCheckout> SavedAsync()
+    {
+        using var context = _database.CreateContext();
+        return await context.StorefrontCheckout.AsNoTracking().SingleAsync();
+    }
+
+    private void SessionIs(string status, string paymentStatus = "unpaid", long? amount = null, string? checkoutId = null) =>
+        _stripe.Setup(provider => provider.GetSessionAsync("cs_1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StripeCheckoutSessionSnapshot("cs_1", "https://checkout.stripe.com/cs_1", null, "pi_1", paymentStatus, status,
+                amount, "brl", checkoutId, "payment"));
+
     [Fact]
-    public async Task TheAbandonedSweep_ExpiresAStripeCheckoutPast26Hours_OnlyOnceStripeSaysItsSessionExpired_AndAPaymentStillSettles()
+    public async Task CreatingACheckout_NeverAsksStripeAboutOldOnes()
     {
         var (_, _, checkout) = await StripeCheckoutAsync();
         await AgeAsync(checkout.Id, 27);
-        var status = "open";
-        _stripe.Setup(provider => provider.GetSessionAsync("cs_1", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(() => new StripeCheckoutSessionSnapshot("cs_1", "https://checkout.stripe.com/cs_1", null, "pi_1", "unpaid", status));
 
-        await SweepAsync();
-        using (var context = _database.CreateContext())
-            Assert.Equal((int)StorefrontCheckoutStatus.AwaitingPayment, (await context.StorefrontCheckout.SingleAsync()).Status);
+        await Service().CreateAsync(new StorefrontCheckoutRequestDTO([],
+            new StorefrontCustomerDTO("ana@example.com", "Ana Souza", "52998224725", "11987654321", false),
+            new StorefrontAddressDTO("01310100", "Avenida Paulista", "1000", null, "Bela Vista", "São Paulo", "SP"),
+            StorefrontPaymentMethod.Pix, 0m, null, 1));
 
-        status = "expired";
-        await SweepAsync();
-        using (var context = _database.CreateContext())
-            Assert.Equal((int)StorefrontCheckoutStatus.Expired, (await context.StorefrontCheckout.SingleAsync()).Status);
+        _stripe.Verify(provider => provider.GetSessionAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Equal((int)StorefrontCheckoutStatus.AwaitingPayment, (await SavedAsync()).Status);
+    }
+
+    [Fact]
+    public async Task TheReconcileSweep_ExpiresAStripeCheckoutPast26Hours_OnceStripeSaysItsSessionExpired_AndAPaymentStillSettles()
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync();
+        await AgeAsync(checkout.Id, 25);
+        Assert.Equal(0, await Service().ReconcileAbandonedStripeCheckoutsAsync(CancellationToken.None));
+        await AgeAsync(checkout.Id, 27);
+        SessionIs("expired");
+
+        Assert.Equal(1, await Service().ReconcileAbandonedStripeCheckoutsAsync(CancellationToken.None));
+        Assert.Equal((int)StorefrontCheckoutStatus.Expired, (await SavedAsync()).Status);
 
         TransfersSucceed();
         Delivers("paid", Paid(checkout));
         await Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None);
-        using (var context = _database.CreateContext())
-            Assert.Equal((int)StorefrontCheckoutStatus.Paid, (await context.StorefrontCheckout.SingleAsync()).Status);
+        Assert.Equal((int)StorefrontCheckoutStatus.Paid, (await SavedAsync()).Status);
+    }
+
+    [Theory]
+    [InlineData("open")]
+    [InlineData(null)]
+    public async Task TheReconcileSweep_TouchesACheckoutItSkips_SoTheQueueMovesOn(string? status)
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync();
+        await AgeAsync(checkout.Id, 27);
+        if (status is null)
+            _stripe.Setup(provider => provider.GetSessionAsync("cs_1", It.IsAny<CancellationToken>())).ThrowsAsync(new HttpRequestException("down"));
+        else
+            SessionIs(status);
+
+        Assert.Equal(1, await Service().ReconcileAbandonedStripeCheckoutsAsync(CancellationToken.None));
+        Assert.Equal(0, await Service().ReconcileAbandonedStripeCheckoutsAsync(CancellationToken.None));
+
+        var saved = await SavedAsync();
+        Assert.Equal(((int)StorefrontCheckoutStatus.AwaitingPayment, new DateTime(2026, 9, 30, 12, 0, 0)), (saved.Status, saved.UpdatedAt));
     }
 
     [Fact]
-    public async Task TheAbandonedSweep_LeavesAYoungerStripeCheckout_AndOneStripeCannotBeAskedAbout()
+    public async Task TheReconcileSweep_SettlesACheckoutPaidAtStripeWhoseWebhookNeverArrived()
     {
         var (_, _, checkout) = await StripeCheckoutAsync();
-        await AgeAsync(checkout.Id, 25);
-        await SweepAsync();
         await AgeAsync(checkout.Id, 27);
-        _stripe.Setup(provider => provider.GetSessionAsync("cs_1", It.IsAny<CancellationToken>())).ThrowsAsync(new HttpRequestException("down"));
-        await SweepAsync();
+        TransfersSucceed();
+        SessionIs("complete", "paid", StripeCheckoutProvider.ToMinor(checkout.TotalWithInterest ?? checkout.TotalValue), checkout.Id.ToString());
 
+        await Service().ReconcileAbandonedStripeCheckoutsAsync(CancellationToken.None);
+
+        var saved = await SavedAsync();
+        Assert.Equal(((int)StorefrontCheckoutStatus.Paid, "pi_1"), (saved.Status, saved.StripePaymentIntentId));
         using var context = _database.CreateContext();
-        Assert.Equal((int)StorefrontCheckoutStatus.AwaitingPayment, (await context.StorefrontCheckout.SingleAsync()).Status);
-        _stripe.Verify(provider => provider.GetSessionAsync("cs_1", It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal("reconcile:cs_1", (await context.StorefrontStripeWebhookEvents.SingleAsync()).StripeEventId);
+    }
+
+    [Fact]
+    public async Task TheReconcileSweep_RefusesAPaidSessionWhoseAmountDoesNotMatch_AndLeavesTheCheckoutAwaitingPayment()
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync();
+        await AgeAsync(checkout.Id, 27);
+        SessionIs("complete", "paid", 1, checkout.Id.ToString());
+
+        Assert.Equal(1, await Service().ReconcileAbandonedStripeCheckoutsAsync(CancellationToken.None));
+
+        Assert.Equal((int)StorefrontCheckoutStatus.AwaitingPayment, (await SavedAsync()).Status);
+        using var context = _database.CreateContext();
+        Assert.False(await context.StorefrontStripeWebhookEvents.AnyAsync());
     }
 
     [Fact]

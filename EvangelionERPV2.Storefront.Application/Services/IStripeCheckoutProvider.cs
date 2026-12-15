@@ -4,7 +4,7 @@ using EvangelionERPV2.Shared.Entities;
 namespace EvangelionERPV2.StorefrontModule.Application.Services;
 
 public sealed record StripeCheckoutSessionSnapshot(string Id, string Url, string? ClientSecret, string? PaymentIntentId, string PaymentStatus,
-    string? Status = null);
+    string? Status = null, long? AmountTotal = null, string? Currency = null, string? CheckoutId = null, string? Mode = null);
 public sealed record StripeCheckoutWebhookSnapshot(string EventId, string Type, string? SessionId, string? PaymentIntentId,
     string PaymentStatus, long? AmountTotal, string? Currency, string? CheckoutId, string? Mode = "payment", StripeRefundSnapshot? Refund = null);
 public sealed record StripeRefundSnapshot(string Id, string Status, string? CheckoutId);

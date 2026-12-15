@@ -678,7 +678,11 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
         public async Task HandleStripeWebhookAsync(string payload, string signature, CancellationToken cancellationToken)
         {
             if (_stripeCheckout is null) throw new InvalidOperationException("Stripe Checkout provider is unavailable.");
-            var webhook = await _stripeCheckout.VerifyWebhookAsync(payload, signature, cancellationToken);
+            await ProcessStripeWebhookAsync(await _stripeCheckout.VerifyWebhookAsync(payload, signature, cancellationToken), cancellationToken);
+        }
+
+        private async Task ProcessStripeWebhookAsync(StripeCheckoutWebhookSnapshot webhook, CancellationToken cancellationToken)
+        {
             Guid? settle;
             await using (var transaction = await _context.Database.BeginTransactionAsync(cancellationToken))
             {
@@ -992,49 +996,71 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
         /// <summary>A checkout nobody paid within a day expires; the row stays for the audit (review spec L10).</summary>
         public static readonly TimeSpan AbandonedAfter = TimeSpan.FromHours(24);
 
-        /// <summary>Stripe sessions live at most 24 hours; past this a Stripe checkout is expired once Stripe confirms its session is.</summary>
+        /// <summary>Stripe sessions live at most 24 hours; past this a Stripe checkout still awaiting payment is checked at Stripe.</summary>
         public static readonly TimeSpan StripeAbandonedAfter = TimeSpan.FromHours(26);
 
+        /// <summary>
+        /// Up to 10 Stripe checkouts idle past <see cref="StripeAbandonedAfter"/>, oldest first: expired when Stripe says the session
+        /// expired, settled through the webhook path when Stripe says it was paid, otherwise touched so the next pass moves on.
+        /// </summary>
+        public async Task<int> ReconcileAbandonedStripeCheckoutsAsync(CancellationToken cancellationToken)
+        {
+            if (_stripeCheckout is null) return 0;
+            var cutoff = Now - StripeAbandonedAfter;
+            var stale = await _context.StorefrontCheckout.AsNoTracking()
+                .Where(c => c.Status == (int)StorefrontCheckoutStatus.AwaitingPayment &&
+                    c.StripeCheckoutSessionId != null && (c.UpdatedAt ?? c.CreatedAt) < cutoff)
+                .OrderBy(c => c.UpdatedAt ?? c.CreatedAt)
+                .Select(c => new { c.Id, SessionId = c.StripeCheckoutSessionId! })
+                .Take(10)
+                .ToListAsync(cancellationToken);
+            foreach (var checkout in stale)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var now = Now;
+                var row = _context.StorefrontCheckout.Where(c => c.Id == checkout.Id &&
+                    c.Status == (int)StorefrontCheckoutStatus.AwaitingPayment && c.StripeCheckoutSessionId == checkout.SessionId);
+                try
+                {
+                    var session = await _stripeCheckout.GetSessionAsync(checkout.SessionId, cancellationToken);
+                    if (session.Status == "expired")
+                    {
+                        await row.ExecuteUpdateAsync(set => set
+                            .SetProperty(c => c.Status, (int)StorefrontCheckoutStatus.Expired)
+                            .SetProperty(c => c.UpdatedAt, now), cancellationToken);
+                        continue;
+                    }
+                    if (session.Status == "complete" && session.PaymentStatus == "paid")
+                    {
+                        Log.Logger.Error("Limen checkout [{CheckoutId}] was paid at Stripe but its webhook never arrived; settling it now", checkout.Id);
+                        await ProcessStripeWebhookAsync(new StripeCheckoutWebhookSnapshot($"reconcile:{session.Id}", "checkout.session.completed",
+                            session.Id, session.PaymentIntentId, session.PaymentStatus, session.AmountTotal, session.Currency, session.CheckoutId,
+                            session.Mode), cancellationToken);
+                        continue;
+                    }
+                }
+                catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+                {
+                    Log.Logger.Error(exception, "Limen checkout [{CheckoutId}] could not be reconciled with Stripe", checkout.Id);
+                    _context.ChangeTracker.Clear();
+                }
+                await row.ExecuteUpdateAsync(set => set.SetProperty(c => c.UpdatedAt, now), CancellationToken.None);
+            }
+            return stale.Count;
+        }
+
         // ponytail: swept on each new checkout instead of by a worker; one indexed-enough UPDATE on a small
-        // table, plus up to 10 Stripe lookups. Move it into a scheduled job if checkouts reach thousands a day.
-        private async Task ExpireAbandonedAsync()
+        // table. Move it into a scheduled job if checkouts reach thousands a day.
+        private Task<int> ExpireAbandonedAsync()
         {
             var cutoff = Now - AbandonedAfter;
             var now = Now;
-            await _context.StorefrontCheckout
+            return _context.StorefrontCheckout
                 .Where(c => c.Status == (int)StorefrontCheckoutStatus.AwaitingPayment &&
                     c.StripeCheckoutSessionId == null && c.CreatedAt < cutoff)
                 .ExecuteUpdateAsync(set => set
                     .SetProperty(c => c.Status, (int)StorefrontCheckoutStatus.Expired)
                     .SetProperty(c => c.UpdatedAt, now));
-
-            if (_stripeCheckout is null) return;
-            var stripeCutoff = Now - StripeAbandonedAfter;
-            var stale = await _context.StorefrontCheckout.AsNoTracking()
-                .Where(c => c.Status == (int)StorefrontCheckoutStatus.AwaitingPayment &&
-                    c.StripeCheckoutSessionId != null && (c.UpdatedAt ?? c.CreatedAt) < stripeCutoff)
-                .OrderBy(c => c.UpdatedAt ?? c.CreatedAt)
-                .Select(c => new { c.Id, SessionId = c.StripeCheckoutSessionId! })
-                .Take(10)
-                .ToListAsync();
-            foreach (var checkout in stale)
-            {
-                try
-                {
-                    if ((await _stripeCheckout.GetSessionAsync(checkout.SessionId, CancellationToken.None)).Status != "expired") continue;
-                }
-                catch (Exception exception)
-                {
-                    Log.Logger.Warning(exception, "Limen checkout [{CheckoutId}] could not be checked at Stripe by the abandoned sweep", checkout.Id);
-                    continue;
-                }
-                await _context.StorefrontCheckout
-                    .Where(c => c.Id == checkout.Id && c.Status == (int)StorefrontCheckoutStatus.AwaitingPayment &&
-                        c.StripeCheckoutSessionId == checkout.SessionId)
-                    .ExecuteUpdateAsync(set => set
-                        .SetProperty(c => c.Status, (int)StorefrontCheckoutStatus.Expired)
-                        .SetProperty(c => c.UpdatedAt, now));
-            }
         }
 
         private async Task<StorefrontCheckout> ExpireAsync(StorefrontCheckout checkout)
