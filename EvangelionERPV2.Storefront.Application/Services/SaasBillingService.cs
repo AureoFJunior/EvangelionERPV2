@@ -81,7 +81,8 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
         if (previousSessionId is not null)
         {
             var previous = await sessions.GetAsync(previousSessionId, cancellationToken: cancellationToken);
-            if (previous.Status == "complete")
+            if (previous.Status == "complete" &&
+                (previous.SubscriptionId is null || previous.SubscriptionId != enterprise.SaasStripeSubscriptionId))
                 throw new SaasBillingConflictException("A subscription checkout was just completed. Wait a moment for it to activate.");
             if (previous.Status == "open")
             {
@@ -286,11 +287,13 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
         var cancelAtPeriodEnd = false;
         string? interval = null;
         var checkoutExpired = false;
+        string? checkoutSessionId = null;
 
         if (stripeEvent.Data.Object is Session session && session.Mode == "subscription")
         {
             customerId = session.CustomerId;
             subscriptionId = session.SubscriptionId;
+            checkoutSessionId = session.Id;
             checkoutExpired = stripeEvent.Type == "checkout.session.expired";
             if (Guid.TryParse(session.ClientReferenceId, out var id))
                 enterprise = await context.Enterprise.IgnoreQueryFilters().SingleOrDefaultAsync(row => row.Id == id, cancellationToken);
@@ -333,7 +336,10 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
                 linked = await context.Enterprise.IgnoreQueryFilters()
                     .Where(row => row.Id == enterprise.Id &&
                         (row.SaasStripeSubscriptionId == null || row.SaasStripeSubscriptionId == subscriptionId || !OngoingStatuses.Contains(row.SaasSubscriptionStatus)))
-                    .ExecuteUpdateAsync(set => set.SetProperty(row => row.SaasStripeSubscriptionId, subscriptionId), cancellationToken) == 1;
+                    .ExecuteUpdateAsync(set => set
+                        .SetProperty(row => row.SaasStripeSubscriptionId, subscriptionId)
+                        .SetProperty(row => row.SaasStripeCheckoutSessionId,
+                            row => row.SaasStripeCheckoutSessionId == checkoutSessionId ? null : row.SaasStripeCheckoutSessionId), cancellationToken) == 1;
             if (!string.IsNullOrWhiteSpace(customerId)) enterprise.SaasStripeCustomerId = customerId;
             if (!string.IsNullOrWhiteSpace(status)) enterprise.SaasSubscriptionStatus = status;
             enterprise.SaasStripeLastEventCreatedUtc = createdAt;

@@ -696,6 +696,43 @@ public sealed class SaasBillingServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Subscribe_Cancel_AndSubscribeAgain()
+    {
+        var enterprise = new Enterprise { Id = Guid.NewGuid(), Name = "Tenant", Email = "t@example.com", IsActive = true, SaasStripeCustomerId = "cus_saas" };
+        await _db.SeedAsync(enterprise);
+        StripeReturns(HttpMethod.Post, "/v1/checkout/sessions", new Session { Id = "cs_first", ClientSecret = "cs_first_secret" });
+        await Service().CreateCheckoutAsync(enterprise.Id, "month", CancellationToken.None);
+        var completed = """
+            {"id":"evt_cs_first_done","object":"event","api_version":"2020-08-27","created":1800000000,"type":"checkout.session.completed","request":null,
+             "data":{"object":{"id":"cs_first","object":"checkout.session","mode":"subscription","customer":"cus_saas","subscription":"sub_saas",
+             "client_reference_id":"ENTERPRISE"}}}
+            """.Replace("ENTERPRISE", enterprise.Id.ToString());
+        await Service().HandleWebhookAsync(completed, Sign(completed), CancellationToken.None);
+        Assert.Null((await ReloadAsync(enterprise.Id)).SaasStripeCheckoutSessionId);
+        var deleted = SubscriptionEvent("evt_sub_first_deleted", "customer.subscription.deleted", 1_800_000_100, "canceled");
+        await Service().HandleWebhookAsync(deleted, Sign(deleted), CancellationToken.None);
+        StripeReturns(HttpMethod.Post, "/v1/checkout/sessions", new Session { Id = "cs_again", ClientSecret = "cs_again_secret" });
+
+        var again = await Service().CreateCheckoutAsync(enterprise.Id, "month", CancellationToken.None);
+
+        Assert.Equal("cs_again_secret", again.ClientSecret);
+        Assert.Equal(("canceled", "cs_again"), ((await ReloadAsync(enterprise.Id)).SaasSubscriptionStatus, (await ReloadAsync(enterprise.Id)).SaasStripeCheckoutSessionId));
+    }
+
+    [Fact]
+    public async Task Checkout_AfterACompletedSessionWhoseSubscriptionIsLinked_OpensANewOne()
+    {
+        var enterprise = await SeedEnterpriseAsync("canceled");
+        using (var context = _db.CreateContext())
+            await context.Enterprise.IgnoreQueryFilters().Where(row => row.Id == enterprise.Id)
+                .ExecuteUpdateAsync(set => set.SetProperty(row => row.SaasStripeCheckoutSessionId, "cs_done"));
+        StripeReturns(HttpMethod.Get, "/v1/checkout/sessions/cs_done", new Session { Id = "cs_done", Status = "complete", SubscriptionId = "sub_saas" });
+        StripeReturns(HttpMethod.Post, "/v1/checkout/sessions", new Session { Id = "cs_new", ClientSecret = "cs_new_secret" });
+
+        Assert.Equal("cs_new_secret", (await Service().CreateCheckoutAsync(enterprise.Id, "month", CancellationToken.None)).ClientSecret);
+    }
+
+    [Fact]
     public async Task Webhook_RefusesABadSignature()
     {
         var payload = SubscriptionEvent("evt_forged", "customer.subscription.updated", 1_800_000_000, "active");
