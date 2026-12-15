@@ -109,18 +109,19 @@ public sealed class StripeCheckoutProviderTests
         var (checkoutId, enterpriseId) = (Guid.NewGuid(), Guid.NewGuid());
         var client = new Mock<IStripeClient>(MockBehavior.Strict);
         TransferListOptions? listed = null;
+        var pages = new Queue<StripeList<Transfer>>([
+            new StripeList<Transfer> { HasMore = true, Data =
+                [new Transfer { Id = "tr_other_store", Amount = 9479, Metadata = StoreMetadata(checkoutId, Guid.NewGuid()) }] },
+            new StripeList<Transfer> { Data =
+                [new Transfer { Id = "tr_existing", Amount = 9479, Metadata = StoreMetadata(checkoutId, enterpriseId) }] }]);
         client.Setup(c => c.RequestAsync<StripeList<Transfer>>(HttpMethod.Get, "/v1/transfers", It.IsAny<BaseOptions>(), It.IsAny<RequestOptions>(),
                 It.IsAny<CancellationToken>()))
-            .Callback((HttpMethod _, string _, BaseOptions options, RequestOptions _, CancellationToken _) => listed = (TransferListOptions)options)
-            .ReturnsAsync(new StripeList<Transfer> { Data =
-            [
-                new Transfer { Id = "tr_other_store", Metadata = StoreMetadata(checkoutId, Guid.NewGuid()) },
-                new Transfer { Id = "tr_existing", Metadata = StoreMetadata(checkoutId, enterpriseId) }
-            ] });
+            .Callback((HttpMethod _, string _, BaseOptions options, RequestOptions _, CancellationToken _) => listed ??= (TransferListOptions)options)
+            .ReturnsAsync(() => pages.Dequeue());
 
         var id = await ProviderWith(client.Object).CreateTransferAsync(checkoutId, enterpriseId, "acct_store", "pi_1", 9479, CancellationToken.None);
 
-        Assert.Equal("tr_existing", id);
+        Assert.Equal(("tr_existing", 0), (id, pages.Count));
         Assert.Equal(($"limen-{checkoutId:N}", "acct_store"), (listed!.TransferGroup, listed.Destination));
         client.Verify(c => c.RequestAsync<Transfer>(HttpMethod.Post, It.IsAny<string>(), It.IsAny<BaseOptions>(), It.IsAny<RequestOptions>(),
             It.IsAny<CancellationToken>()), Times.Never);
@@ -154,7 +155,7 @@ public sealed class StripeCheckoutProviderTests
         Returns(client, HttpMethod.Get, "/v1/refunds", new StripeList<Refund> { Data =
         [
             new Refund { Id = "re_failed", Status = "failed", Metadata = StoreMetadata(checkoutId, enterpriseId) },
-            new Refund { Id = "re_existing", Status = "pending", Metadata = StoreMetadata(checkoutId, enterpriseId) }
+            new Refund { Id = "re_existing", Status = "pending", Amount = 13600, Metadata = StoreMetadata(checkoutId, enterpriseId) }
         ] });
 
         var refund = await ProviderWith(client.Object).CreateRefundAsync(checkoutId, enterpriseId, "pi_1", 13600, CancellationToken.None);
@@ -162,6 +163,33 @@ public sealed class StripeCheckoutProviderTests
         Assert.Equal(new StripeRefundSnapshot("re_existing", "pending", checkoutId.ToString()), refund);
         client.Verify(c => c.RequestAsync<Refund>(HttpMethod.Post, It.IsAny<string>(), It.IsAny<BaseOptions>(), It.IsAny<RequestOptions>(),
             It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    public static TheoryData<long, bool, long> MismatchedTransfers => new() { { 9000, false, 0 }, { 9479, true, 9479 }, { 9479, false, 100 } };
+
+    [Theory]
+    [MemberData(nameof(MismatchedTransfers))]
+    public async Task CreateTransfer_RefusesToAdoptATransferOfAnotherAmount_OrOneReversed(long amount, bool reversed, long amountReversed)
+    {
+        var (checkoutId, enterpriseId) = (Guid.NewGuid(), Guid.NewGuid());
+        var client = new Mock<IStripeClient>(MockBehavior.Strict);
+        Returns(client, HttpMethod.Get, "/v1/transfers", new StripeList<Transfer> { Data =
+            [new Transfer { Id = "tr_existing", Amount = amount, Reversed = reversed, AmountReversed = amountReversed, Metadata = StoreMetadata(checkoutId, enterpriseId) }] });
+
+        await Assert.ThrowsAsync<StripeAdoptionMismatchException>(() =>
+            ProviderWith(client.Object).CreateTransferAsync(checkoutId, enterpriseId, "acct_store", "pi_1", 9479, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task CreateRefund_RefusesToAdoptARefundOfAnotherAmount()
+    {
+        var (checkoutId, enterpriseId) = (Guid.NewGuid(), Guid.NewGuid());
+        var client = new Mock<IStripeClient>(MockBehavior.Strict);
+        Returns(client, HttpMethod.Get, "/v1/refunds", new StripeList<Refund> { Data =
+            [new Refund { Id = "re_existing", Status = "succeeded", Amount = 500, Metadata = StoreMetadata(checkoutId, enterpriseId) }] });
+
+        await Assert.ThrowsAsync<StripeAdoptionMismatchException>(() =>
+            ProviderWith(client.Object).CreateRefundAsync(checkoutId, enterpriseId, "pi_1", 13600, CancellationToken.None));
     }
 
     [Fact]

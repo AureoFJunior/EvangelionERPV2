@@ -108,12 +108,17 @@ public sealed class StripeCheckoutProvider(AWSKMSKeyProvider secrets, IConfigura
         if (amountMinor <= 0) throw new ArgumentOutOfRangeException(nameof(amountMinor));
         var client = await CreateStoredCheckoutClientAsync(cancellationToken);
         var transfers = new TransferService(client);
-        var existing = await transfers.ListAsync(new TransferListOptions
+        await foreach (var adopted in transfers.ListAutoPagingAsync(new TransferListOptions
         {
             TransferGroup = TransferGroup(checkoutId), Destination = destination, Limit = 100
-        }, cancellationToken: cancellationToken);
-        if (existing.Data.FirstOrDefault(transfer => IsStoreRow(transfer.Metadata, checkoutId, enterpriseId)) is { } adopted)
+        }, cancellationToken: cancellationToken))
+        {
+            if (!IsStoreRow(adopted.Metadata, checkoutId, enterpriseId)) continue;
+            if (adopted.Amount != amountMinor || adopted.Reversed || adopted.AmountReversed > 0)
+                throw new StripeAdoptionMismatchException($"Stripe transfer {adopted.Id} is {adopted.Amount} (reversed {adopted.AmountReversed}), " +
+                    $"the store's share is {amountMinor}.");
             return adopted.Id;
+        }
         var intent = await new PaymentIntentService(client).GetAsync(paymentIntentId, cancellationToken: cancellationToken);
         if (string.IsNullOrWhiteSpace(intent.LatestChargeId)) throw new InvalidOperationException("Paid Stripe checkout has no charge to transfer.");
         var transfer = await transfers.CreateAsync(new TransferCreateOptions
@@ -136,7 +141,10 @@ public sealed class StripeCheckoutProvider(AWSKMSKeyProvider secrets, IConfigura
         long amountMinor, CancellationToken cancellationToken)
     {
         if (amountMinor <= 0) throw new ArgumentOutOfRangeException(nameof(amountMinor));
-        if (await FindRefundAsync(checkoutId, enterpriseId, paymentIntentId, cancellationToken) is { } adopted) return adopted;
+        if (await FindStoreRefundAsync(checkoutId, enterpriseId, paymentIntentId, cancellationToken) is { } adopted)
+            return adopted.Amount == amountMinor
+                ? new StripeRefundSnapshot(adopted.Id, adopted.Status, checkoutId.ToString())
+                : throw new StripeAdoptionMismatchException($"Stripe refund {adopted.Id} is {adopted.Amount}, the store's share is {amountMinor}.");
         var refunds = new RefundService(await CreateStoredCheckoutClientAsync(cancellationToken));
         var refund = await refunds.CreateAsync(new RefundCreateOptions
         {
@@ -154,12 +162,19 @@ public sealed class StripeCheckoutProvider(AWSKMSKeyProvider secrets, IConfigura
     }
 
     public async Task<StripeRefundSnapshot?> FindRefundAsync(Guid checkoutId, Guid enterpriseId, string paymentIntentId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        await FindStoreRefundAsync(checkoutId, enterpriseId, paymentIntentId, cancellationToken) is { } found
+            ? new StripeRefundSnapshot(found.Id, found.Status, checkoutId.ToString())
+            : null;
+
+    private async Task<Refund?> FindStoreRefundAsync(Guid checkoutId, Guid enterpriseId, string paymentIntentId, CancellationToken cancellationToken)
     {
         var refunds = new RefundService(await CreateStoredCheckoutClientAsync(cancellationToken));
-        var existing = await refunds.ListAsync(new RefundListOptions { PaymentIntent = paymentIntentId, Limit = 100 }, cancellationToken: cancellationToken);
-        return existing.Data.FirstOrDefault(item => item.Status is not ("failed" or "canceled") && IsStoreRow(item.Metadata, checkoutId, enterpriseId))
-            is { } found ? new StripeRefundSnapshot(found.Id, found.Status, checkoutId.ToString()) : null;
+        await foreach (var refund in refunds.ListAutoPagingAsync(new RefundListOptions { PaymentIntent = paymentIntentId, Limit = 100 },
+                           cancellationToken: cancellationToken))
+            if (refund.Status is not ("failed" or "canceled") && IsStoreRow(refund.Metadata, checkoutId, enterpriseId))
+                return refund;
+        return null;
     }
 
     private static bool IsStoreRow(Dictionary<string, string>? metadata, Guid checkoutId, Guid enterpriseId) =>

@@ -11,6 +11,9 @@ public sealed record StripeRefundSnapshot(string Id, string Status, string? Chec
 
 public sealed class StripeWebhookSignatureException(string message, Exception? inner = null) : Exception(message, inner);
 
+/// <summary>Stripe already holds a store transfer or refund that does not match what the ERP would send.</summary>
+public sealed class StripeAdoptionMismatchException(string message) : InvalidOperationException(message);
+
 public interface IStripeCheckoutProvider
 {
     Task ValidateConnectedAccountsAsync(IReadOnlyList<string> accountIds, CancellationToken cancellationToken);
