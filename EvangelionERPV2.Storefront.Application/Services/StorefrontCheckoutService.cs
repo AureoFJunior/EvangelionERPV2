@@ -420,7 +420,7 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
         /// (review spec L1).
         /// </summary>
         /// <summary>How long one settle run holds its checkout; a run that dies is taken over after this.</summary>
-        public static readonly TimeSpan SettleClaim = TimeSpan.FromMinutes(2);
+        public const int SettleClaimSeconds = 120;
 
         /// <summary>
         /// Settles only while holding the checkout's claim, so the webhook, a shopper's read and the sweep never settle
@@ -428,25 +428,24 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
         /// </summary>
         private async Task<StorefrontCheckout> SettleAsync(Guid id, bool refundLastStore, CancellationToken cancellationToken = default)
         {
-            var now = Now;
-            var until = now + SettleClaim;
             var claimed = await _context.StorefrontCheckout
-                .Where(c => c.Id == id && (c.SettlingUntil == null || c.SettlingUntil < now))
-                .ExecuteUpdateAsync(set => set.SetProperty(c => c.SettlingUntil, until), CancellationToken.None);
+                .Where(c => c.Id == id && (c.SettlingUntil == null || c.SettlingUntil < DateTime.UtcNow))
+                .ExecuteUpdateAsync(set => set.SetProperty(c => c.SettlingUntil, c => DateTime.UtcNow.AddSeconds(SettleClaimSeconds)),
+                    CancellationToken.None);
             if (claimed == 0)
             {
                 Log.Logger.Information("Limen checkout [{CheckoutId}] is being settled by another run; skipped", id);
                 return await _context.StorefrontCheckout.AsNoTracking().FirstAsync(c => c.Id == id, CancellationToken.None);
             }
 
-            var held = until;
+            var held = await HeldUntilAsync(id);
             async Task<bool> RenewClaimAsync()
             {
-                var next = Now + SettleClaim;
                 if (await _context.StorefrontCheckout.Where(c => c.Id == id && c.SettlingUntil == held)
-                        .ExecuteUpdateAsync(set => set.SetProperty(c => c.SettlingUntil, next), CancellationToken.None) == 0)
+                        .ExecuteUpdateAsync(set => set.SetProperty(c => c.SettlingUntil, c => DateTime.UtcNow.AddSeconds(SettleClaimSeconds)),
+                            CancellationToken.None) == 0)
                     return false;
-                held = next;
+                held = await HeldUntilAsync(id);
                 return true;
             }
 
@@ -467,6 +466,9 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                 }
             }
         }
+
+        private Task<DateTime?> HeldUntilAsync(Guid id) =>
+            _context.StorefrontCheckout.AsNoTracking().Where(c => c.Id == id).Select(c => c.SettlingUntil).FirstAsync(CancellationToken.None);
 
         private async Task<StorefrontCheckout> SettleClaimedAsync(Guid id, bool refundLastStore, Func<Task<bool>> renewClaim,
             CancellationToken cancellationToken)

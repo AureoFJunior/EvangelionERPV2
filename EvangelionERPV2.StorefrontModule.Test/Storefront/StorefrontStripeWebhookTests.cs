@@ -620,7 +620,7 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
             await context.StorefrontCheckout.ExecuteUpdateAsync(set => set
                 .SetProperty(c => c.Status, (int)StorefrontCheckoutStatus.Settling)
                 .SetProperty(c => c.UpdatedAt, new DateTime(2026, 9, 30, 11, 0, 0))
-                .SetProperty(c => c.SettlingUntil, new DateTime(2026, 9, 30, 11, 59, 0)));
+                .SetProperty(c => c.SettlingUntil, DateTime.UtcNow.AddMinutes(-1)));
         TransfersSucceed();
 
         Assert.Equal(1, await Service().RetryStuckSettlementsAsync(TimeSpan.Zero, CancellationToken.None));
@@ -637,7 +637,7 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
             await context.StorefrontCheckout.ExecuteUpdateAsync(set => set
                 .SetProperty(c => c.Status, (int)StorefrontCheckoutStatus.Settling)
                 .SetProperty(c => c.UpdatedAt, new DateTime(2026, 9, 30, 11, 0, 0))
-                .SetProperty(c => c.SettlingUntil, new DateTime(2026, 9, 30, 12, 1, 0)));
+                .SetProperty(c => c.SettlingUntil, DateTime.UtcNow.AddMinutes(1)));
 
         var read = await Service().GetAsync(checkout.Id);
 
