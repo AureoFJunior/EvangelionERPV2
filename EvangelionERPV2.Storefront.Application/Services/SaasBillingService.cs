@@ -360,32 +360,70 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
     private static bool IsOngoing(string? status) => status is not null && OngoingStatuses.Contains(status);
 
     /// <summary>
-    /// A second subscription for an enterprise that already pays for one: cancelled at Stripe right away (Stripe's defaults,
-    /// no proration invoice), its paid first invoice refunded, and never linked to the enterprise.
+    /// A second subscription for an enterprise that already pays for one: tagged erp_duplicate_of and cancelled at Stripe
+    /// (Stripe's defaults, no proration invoice), its paid latest invoice refunded, and never linked to the enterprise. A tagged
+    /// duplicate already cancelled is refunded again (idempotently) so a redelivery after a crash still refunds; an untagged
+    /// cancelled subscription is an ordinary old one and is left alone.
     /// </summary>
     private async Task CancelDuplicateSubscriptionAsync(Enterprise enterprise, string subscriptionId, CancellationToken cancellationToken)
     {
         var client = await CreateClientAsync(cancellationToken);
         var subscriptions = new SubscriptionService(client);
         var duplicate = await subscriptions.GetAsync(subscriptionId, cancellationToken: cancellationToken);
-        if (duplicate.Status is "canceled" or "incomplete_expired") return;
-        await subscriptions.CancelAsync(subscriptionId, cancellationToken: cancellationToken);
-        Log.Logger.Error("SaaS enterprise [{EnterpriseId}] bought a second subscription [{Duplicate}] while [{Current}] is {Status}; cancelled it",
-            enterprise.Id, subscriptionId, enterprise.SaasStripeSubscriptionId, enterprise.SaasSubscriptionStatus);
+        if (duplicate.Status == "incomplete_expired") return;
+        if (duplicate.Status == "canceled")
+        {
+            if (duplicate.Metadata?.ContainsKey(DuplicateTag) != true) return;
+        }
+        else
+        {
+            await subscriptions.UpdateAsync(subscriptionId,
+                new SubscriptionUpdateOptions { Metadata = new Dictionary<string, string> { [DuplicateTag] = enterprise.SaasStripeSubscriptionId ?? "" } },
+                new RequestOptions { IdempotencyKey = $"erp-saas-duplicate-tag:{subscriptionId}" }, cancellationToken);
+            await subscriptions.CancelAsync(subscriptionId, cancellationToken: cancellationToken);
+            Log.Logger.Error("SaaS enterprise [{EnterpriseId}] bought a second subscription [{Duplicate}] while [{Current}] is {Status}; cancelled it",
+                enterprise.Id, subscriptionId, enterprise.SaasStripeSubscriptionId, enterprise.SaasSubscriptionStatus);
+        }
+
         var who = $"A empresa {enterprise.Name} ({enterprise.Id}) já tinha a assinatura {enterprise.SaasStripeSubscriptionId} e contratou outra, {subscriptionId}";
+        string? refunded;
         try
         {
-            var refunded = await RefundLatestInvoiceAsync(client, duplicate, cancellationToken);
-            await PlatformAlert.RaiseAsync(context, platformEnterpriseId, "Assinatura SaaS duplicada cancelada",
-                $"{who}, que foi cancelada na Stripe{(refunded is null ? " sem cobrança a estornar." : $" e estornada ({refunded}).")}", DateTime.UtcNow);
+            refunded = await RefundLatestInvoiceAsync(client, duplicate, cancellationToken);
+        }
+        catch (StripeException exception) when (exception.StripeError?.Code == "charge_already_refunded")
+        {
+            refunded = "já estornada";
         }
         catch (StripeException exception)
         {
             Log.Logger.Fatal(exception, "SaaS duplicate subscription [{Duplicate}] of enterprise [{EnterpriseId}] was cancelled but its refund failed",
                 subscriptionId, enterprise.Id);
-            await PlatformAlert.RaiseAsync(context, platformEnterpriseId, "URGENTE: estorno de assinatura SaaS duplicada falhou",
-                $"{who}, que foi cancelada na Stripe, mas o estorno falhou ({exception.Message}). Estorne a fatura {duplicate.LatestInvoiceId} manualmente.",
-                DateTime.UtcNow);
+            await AlertOnceAsync(subscriptionId, "URGENTE: estorno de assinatura SaaS duplicada falhou",
+                $"{who}, que foi cancelada na Stripe, mas o estorno falhou ({exception.Message}). Estorne a fatura {duplicate.LatestInvoiceId} manualmente.");
+            return;
+        }
+        await AlertOnceAsync(subscriptionId, "Assinatura SaaS duplicada cancelada",
+            $"{who}, que foi cancelada na Stripe{(refunded is null ? " sem cobrança a estornar." : $" e estornada ({refunded}).")}");
+    }
+
+    private const string DuplicateTag = "erp_duplicate_of";
+
+    /// <summary>One alert per title and duplicate subscription; a failure to alert is logged and never rolls back the webhook.</summary>
+    private async Task AlertOnceAsync(string subscriptionId, string title, string body)
+    {
+        try
+        {
+            if (await context.Notification.IgnoreQueryFilters()
+                    .AnyAsync(n => n.EnterpriseId == platformEnterpriseId && n.Title == title && n.Body.Contains(subscriptionId)))
+                return;
+            await PlatformAlert.RaiseAsync(context, platformEnterpriseId, title, body, DateTime.UtcNow);
+        }
+        catch (Exception exception)
+        {
+            Log.Logger.Error(exception, "Could not alert the platform about SaaS duplicate subscription [{Duplicate}]: {Title}", subscriptionId, title);
+            foreach (var entry in context.ChangeTracker.Entries<Notification>().Where(e => e.State == EntityState.Added).ToList())
+                entry.State = EntityState.Detached;
         }
     }
 

@@ -592,6 +592,7 @@ public sealed class SaasBillingServiceTests : IDisposable
         });
         StripeReturns(HttpMethod.Get, "/v1/subscriptions/sub_second", new Subscription { Id = "sub_second", Status = "active" });
         StripeReturns(HttpMethod.Delete, "/v1/subscriptions/sub_second", new Subscription { Id = "sub_second", Status = "canceled" });
+        StripeReturns(HttpMethod.Post, "/v1/subscriptions/sub_second", new Subscription { Id = "sub_second", Status = "active" });
         var completed = CompletedCheckout("evt_cs_dup", enterprise.Id, "sub_second");
         var deleted = SubscriptionEvent("evt_sub_dup_deleted", "customer.subscription.deleted", 1_800_000_500, "canceled")
             .Replace("\"id\":\"sub_saas\"", "\"id\":\"sub_second\"");
@@ -627,6 +628,7 @@ public sealed class SaasBillingServiceTests : IDisposable
         {
             StripeReturns(HttpMethod.Get, $"/v1/subscriptions/{id}", new Subscription { Id = id, Status = "active" });
             StripeReturns(HttpMethod.Delete, $"/v1/subscriptions/{id}", new Subscription { Id = id, Status = "canceled" });
+            StripeReturns(HttpMethod.Post, $"/v1/subscriptions/{id}", new Subscription { Id = id, Status = "active" });
         }
         var a = SubscriptionCreated("evt_sub_a", "sub_a");
         var b = SubscriptionCreated("evt_sub_b", "sub_b");
@@ -648,6 +650,7 @@ public sealed class SaasBillingServiceTests : IDisposable
     {
         StripeReturns(HttpMethod.Get, "/v1/subscriptions/sub_second", new Subscription { Id = "sub_second", Status = "active", LatestInvoiceId = "in_second" });
         StripeReturns(HttpMethod.Delete, "/v1/subscriptions/sub_second", new Subscription { Id = "sub_second", Status = "canceled" });
+        StripeReturns(HttpMethod.Post, "/v1/subscriptions/sub_second", new Subscription { Id = "sub_second", Status = "active" });
         StripeReturns(HttpMethod.Get, "/v1/invoices/in_second", new Invoice
         {
             Id = "in_second", AmountPaid = 9900,
@@ -675,6 +678,74 @@ public sealed class SaasBillingServiceTests : IDisposable
         Assert.Equal("Assinatura SaaS duplicada cancelada", alert.Title);
         Assert.Contains("re_second", alert.Body);
         Assert.Equal("sub_saas", (await ReloadAsync(enterprise.Id)).SaasStripeSubscriptionId);
+        _stripe.Verify(c => c.RequestAsync<Subscription>(HttpMethod.Post, "/v1/subscriptions/sub_second",
+            It.Is<BaseOptions>(o => ((SubscriptionUpdateOptions)o).Metadata["erp_duplicate_of"] == "sub_saas"),
+            It.Is<RequestOptions>(r => r.IdempotencyKey == "erp-saas-duplicate-tag:sub_second"), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    private void TaggedCancelledDuplicate()
+    {
+        DuplicateWithPaidInvoice();
+        StripeReturns(HttpMethod.Get, "/v1/subscriptions/sub_second", new Subscription
+        {
+            Id = "sub_second", Status = "canceled", LatestInvoiceId = "in_second",
+            Metadata = new Dictionary<string, string> { ["erp_duplicate_of"] = "sub_saas" }
+        });
+    }
+
+    [Fact]
+    public async Task Webhook_ARedeliveryAfterTheDuplicateWasCancelled_StillRefunds_AndAlertsOnce()
+    {
+        await SeedEnterpriseAsync("active");
+        await SeedPlatformAccountAsync();
+        TaggedCancelledDuplicate();
+        StripeReturns(HttpMethod.Post, "/v1/refunds", new Refund { Id = "re_second", Status = "succeeded" });
+        var first = SubscriptionCreated("evt_dup_redelivered_1", "sub_second");
+        var second = SubscriptionCreated("evt_dup_redelivered_2", "sub_second");
+
+        await Service().HandleWebhookAsync(first, Sign(first), CancellationToken.None);
+        await Service().HandleWebhookAsync(second, Sign(second), CancellationToken.None);
+
+        _stripe.Verify(c => c.RequestAsync<Refund>(HttpMethod.Post, "/v1/refunds", It.IsAny<BaseOptions>(),
+            It.Is<RequestOptions>(r => r.IdempotencyKey == "erp-saas-duplicate-refund:sub_second"), It.IsAny<CancellationToken>()), Times.Exactly(2));
+        _stripe.Verify(c => c.RequestAsync<Subscription>(HttpMethod.Delete, It.IsAny<string>(), It.IsAny<BaseOptions>(),
+            It.IsAny<RequestOptions>(), It.IsAny<CancellationToken>()), Times.Never);
+        using var check = _db.CreateContext();
+        Assert.Contains("re_second", (await check.Notification.IgnoreQueryFilters().SingleAsync()).Body);
+    }
+
+    [Fact]
+    public async Task Webhook_ADuplicateStripeSaysIsAlreadyRefunded_IsANotice_NotUrgent()
+    {
+        await SeedEnterpriseAsync("active");
+        await SeedPlatformAccountAsync();
+        TaggedCancelledDuplicate();
+        _stripe.Setup(c => c.RequestAsync<Refund>(HttpMethod.Post, "/v1/refunds", It.IsAny<BaseOptions>(), It.IsAny<RequestOptions>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new StripeException("Charge already refunded") { StripeError = new StripeError { Code = "charge_already_refunded" } });
+        var created = SubscriptionCreated("evt_dup_already_refunded", "sub_second");
+
+        await Service().HandleWebhookAsync(created, Sign(created), CancellationToken.None);
+
+        using var check = _db.CreateContext();
+        Assert.Equal("Assinatura SaaS duplicada cancelada", (await check.Notification.IgnoreQueryFilters().SingleAsync()).Title);
+    }
+
+    [Fact]
+    public async Task Webhook_AFailingAlert_NeverRollsBackTheRefundedDuplicate()
+    {
+        await SeedEnterpriseAsync("active");
+        await SeedPlatformAccountAsync();
+        TaggedCancelledDuplicate();
+        StripeReturns(HttpMethod.Post, "/v1/refunds", new Refund { Id = "re_second", Status = "succeeded" });
+        using (var context = _db.CreateContext())
+            await context.Database.ExecuteSqlRawAsync(
+                "CREATE TRIGGER saas_notification_down BEFORE INSERT ON Notification BEGIN SELECT RAISE(ABORT, 'notifications down'); END;");
+        var created = SubscriptionCreated("evt_dup_alert_down", "sub_second");
+
+        await Service().HandleWebhookAsync(created, Sign(created), CancellationToken.None);
+
+        using var check = _db.CreateContext();
+        Assert.Equal(1, await check.SaasStripeWebhookEvents.CountAsync(row => row.StripeEventId == "evt_dup_alert_down"));
     }
 
     [Fact]
