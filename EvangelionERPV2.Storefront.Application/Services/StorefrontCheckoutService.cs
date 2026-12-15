@@ -264,6 +264,12 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                 return ToDto(checkout);
 
             var session = await _stripeCheckout.GetSessionAsync(sessionId, CancellationToken.None);
+            if (session.Status == "expired" && !_stripeCheckoutEnabled && checkout.Status != (int)StorefrontCheckoutStatus.Expired)
+            {
+                checkout.Status = (int)StorefrontCheckoutStatus.Expired;
+                checkout.UpdatedAt = Now;
+                await _context.SaveChangesAsync();
+            }
             if (session.Status == "expired" && _stripeCheckoutEnabled)
             {
                 if (await RevalidateQuoteAsync(checkout, Read<StorefrontQuoteDTO>(checkout.QuoteJson)) is not { } quote)
@@ -1002,7 +1008,8 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
 
         private async Task<StorefrontCheckout> ExpireAsync(StorefrontCheckout checkout)
         {
-            if (checkout.Status == (int)StorefrontCheckoutStatus.AwaitingPayment && checkout.PixExpiresAt is { } expiry && expiry <= Now)
+            if (checkout.Status == (int)StorefrontCheckoutStatus.AwaitingPayment && checkout.StripeCheckoutSessionId == null &&
+                checkout.PixExpiresAt is { } expiry && expiry <= Now)
             {
                 checkout.Status = (int)StorefrontCheckoutStatus.Expired;
                 checkout.UpdatedAt = Now;

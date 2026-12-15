@@ -150,6 +150,34 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
     }
 
     [Fact]
+    public async Task AStripePixCheckoutPastThePixDeadline_StaysAwaitingPayment_AndResumable_WhileItsSessionIsOpen()
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync();
+        using (var context = _database.CreateContext())
+            await context.StorefrontCheckout.Where(c => c.Id == checkout.Id).ExecuteUpdateAsync(set => set
+                .SetProperty(c => c.CreatedAt, new DateTime(2026, 9, 30, 11, 0, 0))
+                .SetProperty(c => c.PixExpiresAt, new DateTime(2026, 9, 30, 11, 30, 0)));
+        _stripe.Setup(provider => provider.GetSessionAsync("cs_1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StripeCheckoutSessionSnapshot("cs_1", "https://checkout.stripe.com/cs_1", "cs_1_secret", "pi_1", "unpaid", "open"));
+
+        Assert.Equal(StorefrontCheckoutStatus.AwaitingPayment, (await Service().GetAsync(checkout.Id))!.Status);
+        Assert.Equal("cs_1_secret", (await Service().ResumePaymentAsync(checkout.Id))!.PaymentClientSecret);
+    }
+
+    [Fact]
+    public async Task ResumePayment_ExpiresTheCheckout_WhenStripeSaysTheSessionExpired_AndStripeIsOff()
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync();
+        _stripe.Setup(provider => provider.GetSessionAsync("cs_1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StripeCheckoutSessionSnapshot("cs_1", "https://checkout.stripe.com/cs_1", null, "pi_1", "unpaid", "expired"));
+
+        var resumed = await _database.CreateCheckoutService(_clock, simulate: false, stripeCheckout: _stripe.Object, stripeEnabled: false)
+            .ResumePaymentAsync(checkout.Id);
+
+        Assert.Equal((StorefrontCheckoutStatus.Expired, (string?)null), (resumed!.Status, resumed.PaymentClientSecret));
+    }
+
+    [Fact]
     public async Task ResumePayment_ReplacesAnExpiredSession_OnTheSameCheckout()
     {
         var (_, _, checkout) = await StripeCheckoutAsync();
