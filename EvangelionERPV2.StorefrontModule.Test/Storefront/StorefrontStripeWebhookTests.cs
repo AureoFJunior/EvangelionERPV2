@@ -174,13 +174,67 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
     {
         var (_, _, checkout) = await StripeCheckoutAsync();
         using (var context = _database.CreateContext())
-            await context.StorefrontCheckout.ExecuteUpdateAsync(set => set.SetProperty(c => c.Status, (int)StorefrontCheckoutStatus.Expired));
+            await context.StorefrontCheckout.ExecuteUpdateAsync(set => set.SetProperty(c => c.Status, (int)StorefrontCheckoutStatus.Declined));
 
         var resumed = await Service().ResumePaymentAsync(checkout.Id);
 
         Assert.Null(resumed!.PaymentClientSecret);
         Assert.Null(await Service().ResumePaymentAsync(Guid.NewGuid()));
         _stripe.Verify(provider => provider.GetSessionAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    private async Task<StorefrontCheckout> ExpiredByStripeAsync(Action<string>? replacing = null)
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync(method: StorefrontPaymentMethod.Card, installments: 3);
+        Delivers("expired", new StripeCheckoutWebhookSnapshot("evt_expired", "checkout.session.expired", "cs_1", null, "unpaid",
+            StripeCheckoutProvider.ToMinor(checkout.TotalWithInterest!.Value), "brl", checkout.Id.ToString()));
+        await Service().HandleStripeWebhookAsync("expired", "sig", CancellationToken.None);
+        _stripe.Setup(provider => provider.GetSessionAsync("cs_1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StripeCheckoutSessionSnapshot("cs_1", "https://checkout.stripe.com/cs_1", null, null, "unpaid", "expired"));
+        _stripe.Setup(provider => provider.CreateSessionAsync(It.Is<StorefrontCheckout>(c => c.Id == checkout.Id), It.IsAny<StorefrontQuoteDTO>(),
+                It.IsAny<string>(), null, It.IsAny<CancellationToken>()))
+            .Callback((StorefrontCheckout c, StorefrontQuoteDTO _, string _, string? _, CancellationToken _) => replacing?.Invoke(c.StripeCheckoutSessionId!))
+            .ReturnsAsync(new StripeCheckoutSessionSnapshot("cs_2", "https://checkout.stripe.com/cs_2", "cs_2_secret", null, "unpaid", "open"));
+        return checkout;
+    }
+
+    [Fact]
+    public async Task ResumePayment_AfterStripesExpiredEvent_ReopensAStillValidCheckoutWithANewSession()
+    {
+        string? replacing = null;
+        var checkout = await ExpiredByStripeAsync(id => replacing = id);
+        using (var before = _database.CreateContext())
+            Assert.Equal((int)StorefrontCheckoutStatus.Expired, (await before.StorefrontCheckout.SingleAsync()).Status);
+
+        var resumed = await Service().ResumePaymentAsync(checkout.Id);
+
+        Assert.Equal((StorefrontCheckoutStatus.AwaitingPayment, "cs_2_secret", "cs_1"), (resumed!.Status, resumed.PaymentClientSecret, replacing));
+        using var context = _database.CreateContext();
+        var saved = await context.StorefrontCheckout.SingleAsync();
+        Assert.Equal(((int)StorefrontCheckoutStatus.AwaitingPayment, "cs_2"), (saved.Status, saved.StripeCheckoutSessionId));
+    }
+
+    public static TheoryData<string> CartChanges => new() { "price", "stock", "store" };
+
+    [Theory]
+    [MemberData(nameof(CartChanges))]
+    public async Task ResumePayment_AfterStripesExpiredEvent_LeavesItExpired_WhenTheCartNoLongerHolds(string change)
+    {
+        var checkout = await ExpiredByStripeAsync();
+        using (var context = _database.CreateContext())
+        {
+            var pen = await context.Product.SingleAsync(p => p.Name == "Lapiseira");
+            if (change == "price") await context.Product.Where(p => p.Id == pen.Id).ExecuteUpdateAsync(set => set.SetProperty(p => p.DefaultValue, 60m));
+            if (change == "stock") await context.Product.Where(p => p.Id == pen.Id).ExecuteUpdateAsync(set => set.SetProperty(p => p.StorageQuantity, 0m));
+            if (change == "store") await context.Enterprise.Where(e => e.Id == pen.EnterpriseId)
+                .ExecuteUpdateAsync(set => set.SetProperty(e => e.StripeConnectedAccountId, (string?)null));
+        }
+
+        var resumed = await Service().ResumePaymentAsync(checkout.Id);
+
+        Assert.Equal((StorefrontCheckoutStatus.Expired, (string?)null), (resumed!.Status, resumed.PaymentClientSecret));
+        using var check = _database.CreateContext();
+        Assert.Equal("cs_1", (await check.StorefrontCheckout.SingleAsync()).StripeCheckoutSessionId);
     }
 
     [Fact]

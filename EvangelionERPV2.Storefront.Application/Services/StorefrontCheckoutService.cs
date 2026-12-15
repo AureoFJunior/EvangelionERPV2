@@ -258,17 +258,59 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
             var checkout = await _context.StorefrontCheckout.FirstOrDefaultAsync(c => c.Id == id);
             if (checkout == null)
                 return null;
+            var expiredUnpaid = checkout.Status == (int)StorefrontCheckoutStatus.Expired && checkout.StripePaymentStatus != "paid";
             if (_stripeCheckout is null || checkout.StripeCheckoutSessionId is not { } sessionId ||
-                checkout.Status != (int)StorefrontCheckoutStatus.AwaitingPayment)
+                (checkout.Status != (int)StorefrontCheckoutStatus.AwaitingPayment && !expiredUnpaid))
                 return ToDto(checkout);
 
             var session = await _stripeCheckout.GetSessionAsync(sessionId, CancellationToken.None);
             if (session.Status == "expired" && _stripeCheckoutEnabled)
             {
+                var quote = Read<StorefrontQuoteDTO>(checkout.QuoteJson);
+                if (expiredUnpaid)
+                {
+                    if (await RevalidateQuoteAsync(checkout, quote) is not { } current)
+                        return ToDto(checkout);
+                    quote = current;
+                    checkout.QuoteJson = JsonSerializer.Serialize(quote);
+                    checkout.Status = (int)StorefrontCheckoutStatus.AwaitingPayment;
+                    if (checkout.PixCode != null)
+                        (checkout.PixCode, checkout.PixExpiresAt) = NewPix(checkout.Id, quote.Total, Now);
+                }
                 checkout.UpdatedAt = Now;
-                session = await OpenStripeSessionAsync(checkout, Read<StorefrontQuoteDTO>(checkout.QuoteJson));
+                session = await OpenStripeSessionAsync(checkout, quote);
             }
-            return session.Status == "open" ? WithSession(checkout, session) : ToDto(checkout);
+            return session.Status == "open" && checkout.Status == (int)StorefrontCheckoutStatus.AwaitingPayment
+                ? WithSession(checkout, session)
+                : ToDto(checkout);
+        }
+
+        /// <summary>
+        /// The checkout's cart priced again as <see cref="CreateAsync"/> would: null when a line has an issue, a price,
+        /// shipping or the card plan moved, or a store can no longer take Stripe payments.
+        /// </summary>
+        private async Task<StorefrontQuoteDTO?> RevalidateQuoteAsync(StorefrontCheckout checkout, StorefrontQuoteDTO stored)
+        {
+            var quote = await QuoteAsync(stored.Stores.SelectMany(store => store.Lines)
+                .Select(line => new StorefrontCartLineDTO(line.ProductId, line.Quantity)).ToList());
+            static IEnumerable<string> Shape(StorefrontQuoteDTO q) => q.Stores.SelectMany(store =>
+                store.Lines.Select(line => $"{store.Slug}|{store.Shipping}|{line.ProductId}|{line.Quantity}|{line.UnitPrice}"));
+            if (quote.Stores.SelectMany(store => store.Lines).Any(line => line.Issue != null) ||
+                Math.Round(quote.Total, 2) != Math.Round(checkout.TotalValue, 2) || !Shape(quote).SequenceEqual(Shape(stored)))
+                return null;
+            if (checkout.PaymentMethod == (int)StorefrontPaymentMethod.Card &&
+                quote.Installments?.FirstOrDefault(plan => plan.Count == checkout.Installments)?.Total != (checkout.TotalWithInterest ?? checkout.TotalValue))
+                return null;
+            try
+            {
+                await EnsureStoreConnectAccountsAsync(quote);
+            }
+            catch (InvalidOperationException exception)
+            {
+                Log.Logger.Information(exception, "Limen checkout [{CheckoutId}] cannot be resumed: a store cannot take Stripe payments", checkout.Id);
+                return null;
+            }
+            return quote;
         }
 
         public async Task<StorefrontCheckoutDTO?> GetAsync(Guid id)
