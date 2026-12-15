@@ -315,10 +315,21 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
         var linked = true;
         if (enterprise is not null && stripeEvent.Data.Object is Subscription)
         {
-            var nextStatus = stripeEvent.Type == "customer.subscription.deleted" ? "canceled" : NullIfBlank(status);
+            var deleted = stripeEvent.Type == "customer.subscription.deleted";
+            if (!deleted && enterprise.SaasStripeLastSubscriptionEventCreatedUtc == createdAt)
+            {
+                var current = await new SubscriptionService(await CreateClientAsync(cancellationToken))
+                    .GetAsync(subscriptionId, cancellationToken: cancellationToken);
+                customerId = current.CustomerId ?? customerId;
+                status = current.Status;
+                periodEnd = current.Items?.Data.FirstOrDefault()?.CurrentPeriodEnd;
+                cancelAtPeriodEnd = current.CancelAtPeriodEnd;
+                interval = current.Items?.Data.FirstOrDefault()?.Price?.Recurring?.Interval;
+                deleted = status == "canceled";
+            }
+            var nextStatus = deleted ? "canceled" : NullIfBlank(status);
             var nextCustomer = NullIfBlank(customerId);
             var nextInterval = NullIfBlank(interval);
-            var deleted = stripeEvent.Type == "customer.subscription.deleted";
             linked = await context.Enterprise.IgnoreQueryFilters()
                 .Where(row => row.Id == enterprise.Id &&
                     (row.SaasStripeLastSubscriptionEventCreatedUtc == null || row.SaasStripeLastSubscriptionEventCreatedUtc <= createdAt) &&

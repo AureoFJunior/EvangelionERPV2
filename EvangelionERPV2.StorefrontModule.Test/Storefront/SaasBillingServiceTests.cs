@@ -153,11 +153,57 @@ public sealed class SaasBillingServiceTests : IDisposable
         var enterprise = await SeedEnterpriseAsync("active");
         var deleted = SubscriptionEvent("evt_tie_deleted", "customer.subscription.deleted", 1_800_000_000, "canceled");
         var updated = SubscriptionEvent("evt_tie_updated", "customer.subscription.updated", 1_800_000_000, "active");
+        StripeReturns(HttpMethod.Get, "/v1/subscriptions/sub_saas", new Subscription { Id = "sub_saas", Status = "active" });
 
         await Service().HandleWebhookAsync(deleted, Sign(deleted), CancellationToken.None);
         await Service().HandleWebhookAsync(updated, Sign(updated), CancellationToken.None);
 
         Assert.Equal("canceled", (await ReloadAsync(enterprise.Id)).SaasSubscriptionStatus);
+    }
+
+    [Fact]
+    public async Task Webhook_ALateCreatedInTheSameSecondAsTheAppliedUpdate_TakesStripesCurrentState()
+    {
+        var enterprise = await SeedEnterpriseAsync();
+        var updated = SubscriptionEvent("evt_tie_active", "customer.subscription.updated", 1_800_000_000, "active");
+        var created = SubscriptionEvent("evt_tie_created", "customer.subscription.created", 1_800_000_000, "incomplete");
+        StripeReturns(HttpMethod.Get, "/v1/subscriptions/sub_saas", new Subscription { Id = "sub_saas", CustomerId = "cus_saas", Status = "active" });
+
+        await Service().HandleWebhookAsync(updated, Sign(updated), CancellationToken.None);
+        await Service().HandleWebhookAsync(created, Sign(created), CancellationToken.None);
+
+        Assert.Equal("active", (await ReloadAsync(enterprise.Id)).SaasSubscriptionStatus);
+    }
+
+    [Fact]
+    public async Task Webhook_ATieWhereStripeSaysCanceled_EndsCanceled()
+    {
+        var enterprise = await SeedEnterpriseAsync();
+        var first = SubscriptionEvent("evt_tie_first", "customer.subscription.updated", 1_800_000_000, "active");
+        var second = SubscriptionEvent("evt_tie_second", "customer.subscription.updated", 1_800_000_000, "active");
+        StripeReturns(HttpMethod.Get, "/v1/subscriptions/sub_saas", new Subscription { Id = "sub_saas", Status = "canceled" });
+
+        await Service().HandleWebhookAsync(first, Sign(first), CancellationToken.None);
+        await Service().HandleWebhookAsync(second, Sign(second), CancellationToken.None);
+
+        Assert.Equal("canceled", (await ReloadAsync(enterprise.Id)).SaasSubscriptionStatus);
+    }
+
+    [Fact]
+    public async Task Webhook_ATieWhoseStripeLookupFails_Throws_SoStripeRedelivers()
+    {
+        var enterprise = await SeedEnterpriseAsync();
+        var first = SubscriptionEvent("evt_tie_ok", "customer.subscription.updated", 1_800_000_000, "active");
+        var second = SubscriptionEvent("evt_tie_fail", "customer.subscription.created", 1_800_000_000, "incomplete");
+        _stripe.Setup(c => c.RequestAsync<Subscription>(HttpMethod.Get, "/v1/subscriptions/sub_saas", It.IsAny<BaseOptions>(),
+            It.IsAny<RequestOptions>(), It.IsAny<CancellationToken>())).ThrowsAsync(new StripeException("down"));
+        await Service().HandleWebhookAsync(first, Sign(first), CancellationToken.None);
+
+        await Assert.ThrowsAsync<StripeException>(() => Service().HandleWebhookAsync(second, Sign(second), CancellationToken.None));
+
+        Assert.Equal("active", (await ReloadAsync(enterprise.Id)).SaasSubscriptionStatus);
+        using var check = _db.CreateContext();
+        Assert.False(await check.SaasStripeWebhookEvents.AnyAsync(row => row.StripeEventId == "evt_tie_fail"));
     }
 
     [Fact]
