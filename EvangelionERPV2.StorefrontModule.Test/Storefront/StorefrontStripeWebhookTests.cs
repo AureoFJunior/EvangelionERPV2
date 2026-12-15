@@ -242,6 +242,25 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
     }
 
     [Fact]
+    public async Task ResumePayment_BeforeStripesExpiredEventArrives_ExpiresTheCheckoutWhenTheCartNoLongerHolds()
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync();
+        _stripe.Setup(provider => provider.GetSessionAsync("cs_1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StripeCheckoutSessionSnapshot("cs_1", "https://checkout.stripe.com/cs_1", null, "pi_1", "unpaid", "expired"));
+        using (var context = _database.CreateContext())
+            await context.Product.Where(p => p.Name == "Lapiseira").ExecuteUpdateAsync(set => set.SetProperty(p => p.DefaultValue, 60m));
+
+        var resumed = await Service().ResumePaymentAsync(checkout.Id);
+
+        Assert.Equal((StorefrontCheckoutStatus.Expired, (string?)null), (resumed!.Status, resumed.PaymentClientSecret));
+        using var check = _database.CreateContext();
+        var saved = await check.StorefrontCheckout.SingleAsync();
+        Assert.Equal(((int)StorefrontCheckoutStatus.Expired, "cs_1"), (saved.Status, saved.StripeCheckoutSessionId));
+        _stripe.Verify(provider => provider.CreateSessionAsync(It.IsAny<StorefrontCheckout>(), It.IsAny<StorefrontQuoteDTO>(),
+            It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
     public async Task ResumePayment_GivesNoSecret_ForASessionStripeAlreadyCompleted()
     {
         var (_, _, checkout) = await StripeCheckoutAsync();

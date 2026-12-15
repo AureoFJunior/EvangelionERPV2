@@ -266,17 +266,20 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
             var session = await _stripeCheckout.GetSessionAsync(sessionId, CancellationToken.None);
             if (session.Status == "expired" && _stripeCheckoutEnabled)
             {
-                var quote = Read<StorefrontQuoteDTO>(checkout.QuoteJson);
-                if (expiredUnpaid)
+                if (await RevalidateQuoteAsync(checkout, Read<StorefrontQuoteDTO>(checkout.QuoteJson)) is not { } quote)
                 {
-                    if (await RevalidateQuoteAsync(checkout, quote) is not { } current)
-                        return ToDto(checkout);
-                    quote = current;
-                    checkout.QuoteJson = JsonSerializer.Serialize(quote);
-                    checkout.Status = (int)StorefrontCheckoutStatus.AwaitingPayment;
-                    if (checkout.PixCode != null)
-                        (checkout.PixCode, checkout.PixExpiresAt) = NewPix(checkout.Id, quote.Total, Now);
+                    if (checkout.Status != (int)StorefrontCheckoutStatus.Expired)
+                    {
+                        checkout.Status = (int)StorefrontCheckoutStatus.Expired;
+                        checkout.UpdatedAt = Now;
+                        await _context.SaveChangesAsync();
+                    }
+                    return ToDto(checkout);
                 }
+                checkout.QuoteJson = JsonSerializer.Serialize(quote);
+                checkout.Status = (int)StorefrontCheckoutStatus.AwaitingPayment;
+                if (checkout.PixCode != null)
+                    (checkout.PixCode, checkout.PixExpiresAt) = NewPix(checkout.Id, quote.Total, Now);
                 checkout.UpdatedAt = Now;
                 session = await OpenStripeSessionAsync(checkout, quote);
             }
