@@ -443,6 +443,22 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
     }
 
     [Fact]
+    public async Task WhenForgettingTheEventFails_TheSettlementsOwnErrorIsWhatSurfaces()
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync();
+        using (var context = _database.CreateContext())
+            await context.Database.ExecuteSqlRawAsync(
+                "CREATE TRIGGER webhook_event_kept BEFORE DELETE ON StorefrontStripeWebhookEvent BEGIN SELECT RAISE(ABORT, 'delete refused'); END;");
+        _stripe.Setup(provider => provider.GetChargeFeeAsync("pi_1", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Stripe unavailable"));
+        Delivers("paid", Paid(checkout));
+
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None));
+
+        Assert.Equal("Stripe unavailable", thrown.Message);
+    }
+
+    [Fact]
     public async Task ASettlementThatKeepsThrowing_CountsEachAttempt_StopsBeingSweptAtTheLimit_AndAlertsThePlatformOnce()
     {
         var (_, _, checkout) = await StripeCheckoutAsync();

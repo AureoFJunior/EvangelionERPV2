@@ -576,8 +576,16 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
             catch
             {
                 _context.ChangeTracker.Clear();
-                await _context.StorefrontStripeWebhookEvents.Where(item => item.StripeEventId == webhook.EventId)
-                    .ExecuteDeleteAsync(CancellationToken.None);
+                try
+                {
+                    await _context.StorefrontStripeWebhookEvents.Where(item => item.StripeEventId == webhook.EventId)
+                        .ExecuteDeleteAsync(CancellationToken.None);
+                }
+                catch (Exception cleanup)
+                {
+                    Log.Logger.Error(cleanup, "Stripe event [{EventId}] stays recorded after its settlement failed; the sweep retries checkout [{CheckoutId}]",
+                        webhook.EventId, checkoutId);
+                }
                 throw;
             }
         }
