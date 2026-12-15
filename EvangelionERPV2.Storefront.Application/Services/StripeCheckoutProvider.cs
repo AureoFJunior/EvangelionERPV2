@@ -179,13 +179,12 @@ public sealed class StripeCheckoutProvider(AWSKMSKeyProvider secrets, IConfigura
 
     private async Task<IStripeClient> CreateTestClientAsync(CancellationToken cancellationToken)
     {
-        if (stripeClient is not null) return stripeClient;
         var secretName = configuration["Storefront:Checkout:StripeTest:SecretKeyName"];
         if (string.IsNullOrWhiteSpace(secretName)) throw new InvalidOperationException("Stripe Checkout credentials are unavailable.");
         var key = await secrets.GetKMSKeyAsync(secretName, cancellationToken);
         if (!key.StartsWith("sk_test_", StringComparison.Ordinal))
             throw new InvalidOperationException("Stripe Checkout requires a test-mode API key.");
-        return new StripeClient(key);
+        return stripeClient ?? new StripeClient(key);
     }
 
     private static string? CheckoutIdOf(Dictionary<string, string>? metadata) =>

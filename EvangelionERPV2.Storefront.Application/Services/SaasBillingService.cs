@@ -314,12 +314,11 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
 
     private async Task<IStripeClient> CreateClientAsync(CancellationToken cancellationToken)
     {
-        if (stripeClient is not null) return stripeClient;
         var name = configuration[$"{ConfigPath}:SecretKeyName"];
         if (string.IsNullOrWhiteSpace(name)) throw new InvalidOperationException("SaaS Stripe credentials are not configured.");
         var key = await secrets.GetKMSKeyAsync(name, cancellationToken);
         if (!key.StartsWith("sk_test_", StringComparison.Ordinal)) throw new InvalidOperationException("SaaS billing currently requires a Stripe test-mode key.");
-        return new StripeClient(key);
+        return stripeClient ?? new StripeClient(key);
     }
 
     private static string AddQuery(string url, string key, string value) =>

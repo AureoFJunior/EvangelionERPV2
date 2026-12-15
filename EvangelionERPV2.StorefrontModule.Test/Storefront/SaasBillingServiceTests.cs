@@ -23,15 +23,22 @@ public sealed class SaasBillingServiceTests : IDisposable
 
     private readonly Mock<IStripeClient> _stripe = new(MockBehavior.Strict);
 
-    private SaasBillingService Service(string? publishableKey = "pk_test_saas", bool enabled = true, string? monthly = "9900")
+    private readonly string _keyName = $"saas-key-{Guid.NewGuid():N}";
+
+    private SaasBillingService Service(string? publishableKey = "pk_test_saas", bool enabled = true, string? monthly = "9900",
+        string apiKey = "sk_test_saas")
     {
         var secrets = new Mock<IAmazonSecretsManager>();
+        secrets.Setup(client => client.GetSecretValueAsync(It.Is<GetSecretValueRequest>(request => request.SecretId == _keyName),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GetSecretValueResponse { SecretString = apiKey });
         secrets.Setup(client => client.GetSecretValueAsync(It.Is<GetSecretValueRequest>(request => request.SecretId == _secretName),
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(new GetSecretValueResponse { SecretString = WebhookSecret });
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Stripe:SaasBilling:WebhookSecretName"] = _secretName,
+            ["Stripe:SaasBilling:SecretKeyName"] = _keyName,
             ["Stripe:SaasBilling:Enabled"] = enabled.ToString(),
             ["Stripe:SaasBilling:MonthlyAmountMinor"] = monthly,
             ["Stripe:SaasBilling:AnnualAmountMinor"] = "99000",
@@ -463,6 +470,16 @@ public sealed class SaasBillingServiceTests : IDisposable
 
         var saved = await ReloadAsync(enterprise.Id);
         Assert.Equal(("active", true), (saved.SaasSubscriptionStatus, saved.SaasSubscriptionCancelAtPeriodEnd));
+    }
+
+    [Fact]
+    public async Task AnInjectedClient_IsStillRefusedWithALiveKey()
+    {
+        var enterprise = await SeedEnterpriseAsync("active");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Service(apiKey: "sk_live_saas").UpdateSubscriptionCancellationAsync(enterprise.Id, true, CancellationToken.None));
+        _stripe.VerifyNoOtherCalls();
     }
 
     [Fact]

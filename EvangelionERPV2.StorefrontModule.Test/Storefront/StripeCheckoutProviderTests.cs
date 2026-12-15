@@ -71,14 +71,29 @@ public sealed class StripeCheckoutProviderTests
         Assert.Equal(new StripeRefundSnapshot("re_123", "failed", checkoutId.ToString()), result.Refund);
     }
 
-    private static StripeCheckoutProvider ProviderWith(IStripeClient client, bool enabled = true)
+    private static StripeCheckoutProvider ProviderWith(IStripeClient client, bool enabled = true, string apiKey = "sk_test_checkout")
     {
+        var secretName = $"checkout-key-{Guid.NewGuid():N}";
+        var secrets = new Mock<IAmazonSecretsManager>();
+        secrets.Setup(c => c.GetSecretValueAsync(It.Is<GetSecretValueRequest>(r => r.SecretId == secretName), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GetSecretValueResponse { SecretString = apiKey });
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
             ["Storefront:Checkout:StripeTest:Currency"] = "brl",
-            ["Storefront:Checkout:StripeTest:Enabled"] = enabled.ToString()
+            ["Storefront:Checkout:StripeTest:Enabled"] = enabled.ToString(),
+            ["Storefront:Checkout:StripeTest:SecretKeyName"] = secretName
         }).Build();
-        return new StripeCheckoutProvider(new AWSKMSKeyProvider(Mock.Of<IAmazonSecretsManager>(), configuration), configuration, client);
+        return new StripeCheckoutProvider(new AWSKMSKeyProvider(secrets.Object, configuration), configuration, client);
+    }
+
+    [Fact]
+    public async Task AnInjectedClient_IsStillRefusedWithALiveKey()
+    {
+        var client = new Mock<IStripeClient>(MockBehavior.Strict);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            ProviderWith(client.Object, apiKey: "sk_live_checkout").GetChargeFeeAsync("pi_1", CancellationToken.None));
+        client.VerifyNoOtherCalls();
     }
 
     private static void Returns<T>(Mock<IStripeClient> client, HttpMethod method, string path, T result) where T : IStripeEntity =>
