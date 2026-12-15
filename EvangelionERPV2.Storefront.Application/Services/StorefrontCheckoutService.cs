@@ -455,9 +455,16 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                     {
                         Log.Logger.Fatal(mismatch, "Limen checkout [{CheckoutId}]: Stripe holds a payment for {Store} that does not match its share",
                             checkout.Id, stores[index].Name);
-                        await AlertPlatformAsync("Pagamento da Limen divergente na Stripe",
-                            $"Na compra {checkout.Id}, a Stripe já tem um repasse ou estorno de {stores[index].Name} diferente do valor da loja: " +
-                            $"{mismatch.Message} Confira na Stripe; a compra fica em acerto até isso ser resolvido.");
+                        try
+                        {
+                            await AlertPlatformAsync("Pagamento da Limen divergente na Stripe",
+                                $"Na compra {checkout.Id}, a Stripe já tem um repasse ou estorno de {stores[index].Name} diferente do valor da loja: " +
+                                $"{mismatch.Message} Confira na Stripe; a compra fica em acerto até isso ser resolvido.");
+                        }
+                        catch (Exception alert)
+                        {
+                            Log.Logger.Error(alert, "Limen checkout [{CheckoutId}] could not alert the platform about the Stripe mismatch", checkout.Id);
+                        }
                         throw;
                     }
                 }

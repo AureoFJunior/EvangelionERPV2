@@ -480,6 +480,22 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
     }
 
     [Fact]
+    public async Task AMismatchWhoseAlertFails_StillSurfacesTheMismatch()
+    {
+        var (aurora, _, checkout) = await StripeCheckoutAsync();
+        await SeedServiceAccountAsync();
+        using (var context = _database.CreateContext())
+            await context.Database.ExecuteSqlRawAsync(
+                "CREATE TRIGGER notification_down BEFORE INSERT ON Notification BEGIN SELECT RAISE(ABORT, 'notifications down'); END;");
+        TransfersSucceed();
+        _stripe.Setup(provider => provider.CreateTransferAsync(checkout.Id, aurora.Id, "acct_aurora", "pi_1", It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new StripeAdoptionMismatchException("Stripe transfer tr_x is 1, the store's share is 9479."));
+        Delivers("paid", Paid(checkout));
+
+        await Assert.ThrowsAsync<StripeAdoptionMismatchException>(() => Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None));
+    }
+
+    [Fact]
     public async Task ASettlementThatKeepsThrowing_CountsEachAttempt_StopsBeingSweptAtTheLimit_AndAlertsThePlatformOnce()
     {
         var (_, _, checkout) = await StripeCheckoutAsync();
