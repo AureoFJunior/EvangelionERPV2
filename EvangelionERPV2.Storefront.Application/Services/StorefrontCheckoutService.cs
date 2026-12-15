@@ -482,18 +482,20 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
 
         /// <summary>
         /// Splits <paramref name="totalMinor"/> by <paramref name="weights"/> in cents: each part is floored and the last
-        /// takes the remainder, so the parts always add up to the total.
+        /// takes the remainder (the heaviest, when the last weighs nothing), so the parts always add up to the total.
         /// </summary>
         public static long[] AllocateMinor(long totalMinor, IReadOnlyList<long> weights)
         {
             var weightSum = weights.Sum();
             if (totalMinor < 0 || weights.Count == 0 || weights.Any(weight => weight < 0) || weightSum <= 0)
                 throw new ArgumentException("An allocation needs a non-negative total and positive weights.");
+            var remainderAt = weights[^1] > 0 ? weights.Count - 1 : weights.ToList().IndexOf(weights.Max());
             var parts = new long[weights.Count];
-            for (var index = 0; index < parts.Length - 1; index++)
-                parts[index] = (long)((Int128)totalMinor * weights[index] / weightSum);
-            parts[^1] = totalMinor - parts[..^1].Sum();
-            if (parts.Sum() != totalMinor || parts[^1] < 0)
+            for (var index = 0; index < parts.Length; index++)
+                if (index != remainderAt)
+                    parts[index] = (long)((Int128)totalMinor * weights[index] / weightSum);
+            parts[remainderAt] = totalMinor - parts.Sum();
+            if (parts.Sum() != totalMinor || parts[remainderAt] < 0)
                 throw new InvalidOperationException("Store allocation did not add up to the charge.");
             return parts;
         }

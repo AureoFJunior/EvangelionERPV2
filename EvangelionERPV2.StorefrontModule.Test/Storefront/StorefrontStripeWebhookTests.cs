@@ -346,7 +346,8 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
     [InlineData(24317L, new long[] { 9900, 13600 }, new long[] { 10244, 14073 })]
     [InlineData(1L, new long[] { 5000, 5000 }, new long[] { 0, 1 })]
     [InlineData(0L, new long[] { 9900, 13600 }, new long[] { 0, 0 })]
-    public void AllocateMinor_FloorsEachPartAndGivesTheRemainderToTheLastStore(long total, long[] weights, long[] expected)
+    [InlineData(101L, new long[] { 30, 70, 0 }, new long[] { 30, 71, 0 })]
+    public void AllocateMinor_GivesTheRemainderToTheLastStore_OrTheHeaviestWhenTheLastWeighsNothing(long total, long[] weights, long[] expected)
     {
         var parts = StorefrontCheckoutService.AllocateMinor(total, weights);
 
