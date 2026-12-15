@@ -129,11 +129,8 @@ public sealed class StripeCheckoutProvider(AWSKMSKeyProvider secrets, IConfigura
         long amountMinor, CancellationToken cancellationToken)
     {
         if (amountMinor <= 0) throw new ArgumentOutOfRangeException(nameof(amountMinor));
+        if (await FindRefundAsync(checkoutId, enterpriseId, paymentIntentId, cancellationToken) is { } adopted) return adopted;
         var refunds = new RefundService(await CreateStoredCheckoutClientAsync(cancellationToken));
-        var existing = await refunds.ListAsync(new RefundListOptions { PaymentIntent = paymentIntentId, Limit = 100 }, cancellationToken: cancellationToken);
-        if (existing.Data.FirstOrDefault(item => item.Status is not ("failed" or "canceled") && IsStoreRow(item.Metadata, checkoutId, enterpriseId))
-            is { } adopted)
-            return new StripeRefundSnapshot(adopted.Id, adopted.Status, checkoutId.ToString());
         var refund = await refunds.CreateAsync(new RefundCreateOptions
         {
             PaymentIntent = paymentIntentId,
@@ -147,6 +144,15 @@ public sealed class StripeCheckoutProvider(AWSKMSKeyProvider secrets, IConfigura
         if (refund.Status is not ("succeeded" or "pending" or "requires_action"))
             throw new InvalidOperationException($"Stripe refused the store's refund ({refund.Status}).");
         return new StripeRefundSnapshot(refund.Id, refund.Status, checkoutId.ToString());
+    }
+
+    public async Task<StripeRefundSnapshot?> FindRefundAsync(Guid checkoutId, Guid enterpriseId, string paymentIntentId,
+        CancellationToken cancellationToken)
+    {
+        var refunds = new RefundService(await CreateStoredCheckoutClientAsync(cancellationToken));
+        var existing = await refunds.ListAsync(new RefundListOptions { PaymentIntent = paymentIntentId, Limit = 100 }, cancellationToken: cancellationToken);
+        return existing.Data.FirstOrDefault(item => item.Status is not ("failed" or "canceled") && IsStoreRow(item.Metadata, checkoutId, enterpriseId))
+            is { } found ? new StripeRefundSnapshot(found.Id, found.Status, checkoutId.ToString()) : null;
     }
 
     private static bool IsStoreRow(Dictionary<string, string>? metadata, Guid checkoutId, Guid enterpriseId) =>

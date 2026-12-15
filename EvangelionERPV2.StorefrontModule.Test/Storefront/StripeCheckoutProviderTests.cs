@@ -150,6 +150,20 @@ public sealed class StripeCheckoutProviderTests
     }
 
     [Fact]
+    public async Task FindRefund_ReturnsNull_WhenStripeHasNoLiveRefundForTheStore()
+    {
+        var (checkoutId, enterpriseId) = (Guid.NewGuid(), Guid.NewGuid());
+        var client = new Mock<IStripeClient>(MockBehavior.Strict);
+        Returns(client, HttpMethod.Get, "/v1/refunds", new StripeList<Refund> { Data =
+        [
+            new Refund { Id = "re_canceled", Status = "canceled", Metadata = StoreMetadata(checkoutId, enterpriseId) },
+            new Refund { Id = "re_other_store", Status = "succeeded", Metadata = StoreMetadata(checkoutId, Guid.NewGuid()) }
+        ] });
+
+        Assert.Null(await ProviderWith(client.Object).FindRefundAsync(checkoutId, enterpriseId, "pi_1", CancellationToken.None));
+    }
+
+    [Fact]
     public async Task CreateRefund_CreatesWithEnterpriseMetadata_WhenOnlyAFailedRefundExists()
     {
         var (checkoutId, enterpriseId) = (Guid.NewGuid(), Guid.NewGuid());

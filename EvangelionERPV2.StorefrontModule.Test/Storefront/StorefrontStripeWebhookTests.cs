@@ -14,6 +14,10 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
     private readonly Mock<IStripeCheckoutProvider> _stripe = new(MockBehavior.Strict);
     private readonly Clock _clock = new();
 
+    public StorefrontStripeWebhookTests() =>
+        _stripe.Setup(provider => provider.FindRefundAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((StripeRefundSnapshot?)null);
+
     public void Dispose() => _database.Dispose();
 
     private sealed class Clock : TimeProvider
@@ -88,6 +92,47 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
         var refund = await context.StorefrontPaymentRefunds.SingleAsync();
         Assert.Equal((traco.Id, "re_traco", "pending", 13600L), (refund.EnterpriseId, refund.StripeRefundId, refund.Status, refund.AmountMinor));
         Assert.Equal([aurora.Id], await context.Order.Select(o => o.EnterpriseId!.Value).ToListAsync());
+    }
+
+    [Fact]
+    public async Task ARefundStripeAlreadyMade_WhoseRowWasNeverSaved_StaysARefundAfterARestock()
+    {
+        var (aurora, traco, checkout) = await StripeCheckoutAsync();
+        TransfersSucceed();
+        _stripe.Setup(provider => provider.FindRefundAsync(checkout.Id, traco.Id, "pi_1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StripeRefundSnapshot("re_traco", "succeeded", checkout.Id.ToString()));
+        _stripe.Setup(provider => provider.CreateRefundAsync(checkout.Id, traco.Id, "pi_1", 13600, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StripeRefundSnapshot("re_traco", "succeeded", checkout.Id.ToString()));
+        Delivers("paid", Paid(checkout));
+
+        await Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None);
+
+        using var context = _database.CreateContext();
+        Assert.Equal([aurora.Id], await context.Order.Select(o => o.EnterpriseId!.Value).ToListAsync());
+        Assert.Equal([aurora.Id], await context.StorefrontPaymentTransfers.Select(t => t.EnterpriseId).ToListAsync());
+        var refund = await context.StorefrontPaymentRefunds.SingleAsync();
+        Assert.Equal((traco.Id, "re_traco"), (refund.EnterpriseId, refund.StripeRefundId));
+        Assert.Equal((int)StorefrontCheckoutStatus.Paid, (await context.StorefrontCheckout.SingleAsync()).Status);
+    }
+
+    [Fact]
+    public async Task ARecordedLiveRefund_KeepsTheStoreRefunded_EvenWhenStockCameBack()
+    {
+        var (aurora, traco, checkout) = await StripeCheckoutAsync();
+        await _database.SeedAsync(new StorefrontPaymentRefund
+        {
+            Id = Guid.NewGuid(), CheckoutId = checkout.Id, EnterpriseId = traco.Id, StripeRefundId = "re_traco", Status = "pending", AmountMinor = 13600
+        });
+        TransfersSucceed();
+        Delivers("paid", Paid(checkout));
+
+        await Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None);
+
+        using var context = _database.CreateContext();
+        Assert.Equal([aurora.Id], await context.Order.Select(o => o.EnterpriseId!.Value).ToListAsync());
+        Assert.Equal([aurora.Id], await context.StorefrontPaymentTransfers.Select(t => t.EnterpriseId).ToListAsync());
+        _stripe.Verify(provider => provider.CreateRefundAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<long>(),
+            It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

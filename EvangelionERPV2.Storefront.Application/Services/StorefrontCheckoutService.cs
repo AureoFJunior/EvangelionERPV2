@@ -650,6 +650,10 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
             if (enterprise == null)
                 return Refunded();
 
+            if (await _context.StorefrontPaymentRefunds.AnyAsync(row => row.CheckoutId == checkout.Id && row.EnterpriseId == enterprise.Id &&
+                    row.Status != "failed" && row.Status != "canceled"))
+                return Refunded();
+
             var existing = await ExistingOrderIdAsync(enterprise.Id, reference);
             if (existing != null)
                 return Ordered(existing.Value);
@@ -668,6 +672,10 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                 .ToDictionaryAsync(p => p.Id);
 
             if (wanted.Count == 0 || !StockCovers(wanted, products))
+                return Refunded();
+
+            if (!checkout.Simulated && _stripeCheckout is not null && !string.IsNullOrWhiteSpace(checkout.StripePaymentIntentId) &&
+                await _stripeCheckout.FindRefundAsync(checkout.Id, enterprise.Id, checkout.StripePaymentIntentId, CancellationToken.None) is not null)
                 return Refunded();
 
             var customer = Read<StorefrontCustomerDTO>(checkout.CustomerJson);

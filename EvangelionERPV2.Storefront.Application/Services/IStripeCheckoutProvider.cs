@@ -18,5 +18,6 @@ public interface IStripeCheckoutProvider
     Task<StripeCheckoutWebhookSnapshot> VerifyWebhookAsync(string payload, string signature, CancellationToken cancellationToken);
     Task<long> GetChargeFeeAsync(string paymentIntentId, CancellationToken cancellationToken);
     Task<string> CreateTransferAsync(Guid checkoutId, Guid enterpriseId, string destination, string paymentIntentId, long amountMinor, CancellationToken cancellationToken);
+    Task<StripeRefundSnapshot?> FindRefundAsync(Guid checkoutId, Guid enterpriseId, string paymentIntentId, CancellationToken cancellationToken);
     Task<StripeRefundSnapshot> CreateRefundAsync(Guid checkoutId, Guid enterpriseId, string paymentIntentId, long amountMinor, CancellationToken cancellationToken);
 }
