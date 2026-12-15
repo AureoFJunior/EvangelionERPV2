@@ -296,11 +296,12 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                 .ToListAsync(cancellationToken);
             foreach (var id in stuck)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    await SettleAsync(id, refundLastStore: false);
+                    await SettleAsync(id, refundLastStore: false, cancellationToken);
                 }
-                catch (Exception exception)
+                catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
                 {
                     Log.Logger.Error(exception, "Limen checkout [{CheckoutId}] is still Settling after the sweep retried it", id);
                     _context.ChangeTracker.Clear();
@@ -376,11 +377,16 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
         /// other reason gets no outcome: the checkout stays Settling and the next read or settle retries it
         /// (review spec L1).
         /// </summary>
-        private async Task<StorefrontCheckout> SettleAsync(Guid id, bool refundLastStore)
+        private async Task<StorefrontCheckout> SettleAsync(Guid id, bool refundLastStore, CancellationToken cancellationToken = default)
         {
             try
             {
-                return await SettleOnceAsync(id, refundLastStore);
+                return await SettleOnceAsync(id, refundLastStore, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                _context.ChangeTracker.Clear();
+                throw;
             }
             catch
             {
@@ -388,8 +394,8 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                 var now = Now;
                 await _context.StorefrontCheckout.Where(c => c.Id == id).ExecuteUpdateAsync(set => set
                     .SetProperty(c => c.SettleAttempts, c => c.SettleAttempts + 1)
-                    .SetProperty(c => c.UpdatedAt, now));
-                var failed = await _context.StorefrontCheckout.AsNoTracking().FirstAsync(c => c.Id == id);
+                    .SetProperty(c => c.UpdatedAt, now), CancellationToken.None);
+                var failed = await _context.StorefrontCheckout.AsNoTracking().FirstAsync(c => c.Id == id, CancellationToken.None);
                 if (failed.SettleAttempts == MaxSettleAttempts)
                 {
                     var outcomes = Read<List<StorefrontOutcomeDTO>>(failed.OutcomesJson);
@@ -402,9 +408,9 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
             }
         }
 
-        private async Task<StorefrontCheckout> SettleOnceAsync(Guid id, bool refundLastStore)
+        private async Task<StorefrontCheckout> SettleOnceAsync(Guid id, bool refundLastStore, CancellationToken cancellationToken)
         {
-            var checkout = await _context.StorefrontCheckout.AsNoTracking().FirstAsync(c => c.Id == id);
+            var checkout = await _context.StorefrontCheckout.AsNoTracking().FirstAsync(c => c.Id == id, cancellationToken);
             var quote = Read<StorefrontQuoteDTO>(checkout.QuoteJson);
             var outcomes = Read<List<StorefrontOutcomeDTO>>(checkout.OutcomesJson);
             var stores = quote.Stores.Where(s => s.Slug != "" && s.Subtotal > 0).ToList();
@@ -413,6 +419,7 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
             {
                 if (outcomes.Any(o => o.Slug == stores[index].Slug))
                     continue;
+                cancellationToken.ThrowIfCancellationRequested();
 
                 if (await SettleStoreAsync(checkout, stores[index], forceRefund: refundLastStore && index == stores.Count - 1) is not { } outcome)
                     continue;
@@ -544,7 +551,7 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
             if (settle is not { } checkoutId) return;
             try
             {
-                await SettleAsync(checkoutId, refundLastStore: false);
+                await SettleAsync(checkoutId, refundLastStore: false, CancellationToken.None);
             }
             catch
             {

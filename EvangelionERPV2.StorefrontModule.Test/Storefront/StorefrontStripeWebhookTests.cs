@@ -393,6 +393,28 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
     }
 
     [Fact]
+    public async Task ASweepStoppedByShutdown_LeavesTheCheckoutSettling_WithoutCountingAnAttempt()
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync();
+        using (var context = _database.CreateContext())
+            await context.StorefrontCheckout.ExecuteUpdateAsync(set => set
+                .SetProperty(c => c.Status, (int)StorefrontCheckoutStatus.Settling)
+                .SetProperty(c => c.UpdatedAt, new DateTime(2026, 9, 30, 11, 0, 0)));
+        using var shutdown = new CancellationTokenSource();
+        TransfersSucceed();
+        _stripe.Setup(provider => provider.GetChargeFeeAsync("pi_1", It.IsAny<CancellationToken>()))
+            .Callback(shutdown.Cancel)
+            .ReturnsAsync(1000L);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Service().RetryStuckSettlementsAsync(TimeSpan.Zero, shutdown.Token));
+
+        using var check = _database.CreateContext();
+        var saved = await check.StorefrontCheckout.SingleAsync();
+        Assert.Equal(((int)StorefrontCheckoutStatus.Settling, 0), (saved.Status, saved.SettleAttempts));
+        Assert.Equal(1, await check.StorefrontPaymentTransfers.CountAsync());
+    }
+
+    [Fact]
     public async Task ASettlementThatKeepsThrowing_CountsEachAttempt_StopsBeingSweptAtTheLimit_AndAlertsThePlatformOnce()
     {
         var (_, _, checkout) = await StripeCheckoutAsync();
