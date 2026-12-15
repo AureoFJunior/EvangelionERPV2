@@ -388,23 +388,44 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                 _context.ChangeTracker.Clear();
                 throw;
             }
-            catch
+            catch (Exception original)
             {
-                _context.ChangeTracker.Clear();
-                var now = Now;
-                await _context.StorefrontCheckout.Where(c => c.Id == id).ExecuteUpdateAsync(set => set
-                    .SetProperty(c => c.SettleAttempts, c => c.SettleAttempts + 1)
-                    .SetProperty(c => c.UpdatedAt, now), CancellationToken.None);
-                var failed = await _context.StorefrontCheckout.AsNoTracking().FirstAsync(c => c.Id == id, CancellationToken.None);
-                if (failed.SettleAttempts == MaxSettleAttempts)
+                Log.Logger.Error(original, "Limen checkout [{CheckoutId}] settle attempt failed", id);
+                try
                 {
-                    var outcomes = Read<List<StorefrontOutcomeDTO>>(failed.OutcomesJson);
-                    var pending = Read<StorefrontQuoteDTO>(failed.QuoteJson).Stores
-                        .Where(store => store.Slug != "" && store.Subtotal > 0 && outcomes.All(o => o.Slug != store.Slug))
-                        .Select(store => store.Name).ToList();
-                    await NotifyPlatformAsync(failed, pending);
+                    _context.ChangeTracker.Clear();
+                    if (await CountSettleAttemptAsync(id))
+                    {
+                        var failed = await _context.StorefrontCheckout.AsNoTracking().FirstAsync(c => c.Id == id, CancellationToken.None);
+                        var outcomes = Read<List<StorefrontOutcomeDTO>>(failed.OutcomesJson);
+                        var pending = Read<StorefrontQuoteDTO>(failed.QuoteJson).Stores
+                            .Where(store => store.Slug != "" && store.Subtotal > 0 && outcomes.All(o => o.Slug != store.Slug))
+                            .Select(store => store.Name).ToList();
+                        await NotifyPlatformAsync(failed, pending);
+                    }
+                }
+                catch (Exception bookkeeping)
+                {
+                    Log.Logger.Error(bookkeeping, "Limen checkout [{CheckoutId}] could not record its failed settle attempt", id);
                 }
                 throw;
+            }
+        }
+
+        /// <summary>True only for the one caller whose increment reached <see cref="MaxSettleAttempts"/>.</summary>
+        private async Task<bool> CountSettleAttemptAsync(Guid id)
+        {
+            while (true)
+            {
+                var attempts = await _context.StorefrontCheckout.AsNoTracking().Where(c => c.Id == id)
+                    .Select(c => c.SettleAttempts).FirstAsync(CancellationToken.None);
+                var now = Now;
+                var counted = await _context.StorefrontCheckout.Where(c => c.Id == id && c.SettleAttempts == attempts)
+                    .ExecuteUpdateAsync(set => set
+                        .SetProperty(c => c.SettleAttempts, attempts + 1)
+                        .SetProperty(c => c.UpdatedAt, now), CancellationToken.None);
+                if (counted == 1)
+                    return attempts + 1 == MaxSettleAttempts;
             }
         }
 
@@ -437,10 +458,9 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                 row.Status = pending.Count == 0 ? (int)StorefrontCheckoutStatus.Paid : (int)StorefrontCheckoutStatus.Settling;
                 row.DeclineCode = null;
                 row.PaidAt ??= Now;
-                row.SettleAttempts++;
             });
 
-            if (pending.Count > 0 && settled.SettleAttempts == MaxSettleAttempts)
+            if (await CountSettleAttemptAsync(id) && pending.Count > 0)
                 await NotifyPlatformAsync(settled, pending);
 
             return settled;
@@ -637,9 +657,9 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
         private async Task NotifyPlatformAsync(StorefrontCheckout checkout, IReadOnlyList<string> stores)
         {
             Log.Logger.Error("Limen checkout [{CheckoutId}] is paid but the orders of {Stores} failed {Attempts} times",
-                checkout.Id, string.Join(", ", stores), checkout.SettleAttempts);
+                checkout.Id, string.Join(", ", stores), MaxSettleAttempts);
             await AlertPlatformAsync("Compra paga sem pedido na Limen",
-                $"A compra {checkout.Id} foi paga, mas o pedido de {string.Join(", ", stores)} falhou {checkout.SettleAttempts} vezes. " +
+                $"A compra {checkout.Id} foi paga, mas o pedido de {string.Join(", ", stores)} falhou {MaxSettleAttempts} vezes. " +
                 "Verifique o registro de erros e crie o pedido ou estorne o valor da loja.");
         }
 

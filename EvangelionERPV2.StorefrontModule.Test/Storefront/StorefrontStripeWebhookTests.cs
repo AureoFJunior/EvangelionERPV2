@@ -414,6 +414,34 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
         Assert.Equal(1, await check.StorefrontPaymentTransfers.CountAsync());
     }
 
+    private async Task SeedServiceAccountAsync() => await _database.SeedAsync(new User
+    {
+        Id = Guid.NewGuid(), FirstName = "Limen", LastName = "Storefront", UserName = "limen", Password = "x", Email = "s@limen.local",
+        ProfilePicture = "", PhoneNumber = "", IsServiceAccount = true, EnterpriseId = StorefrontTestContext.PlatformEnterpriseId, IsActive = true
+    });
+
+    [Fact]
+    public async Task WhenTheAlertItselfFails_TheSettlementsOwnErrorIsWhatSurfaces()
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync();
+        await SeedServiceAccountAsync();
+        using (var context = _database.CreateContext())
+        {
+            await context.StorefrontCheckout.ExecuteUpdateAsync(set => set.SetProperty(c => c.SettleAttempts, StorefrontCheckoutService.MaxSettleAttempts - 1));
+            await context.Database.ExecuteSqlRawAsync(
+                "CREATE TRIGGER notification_down BEFORE INSERT ON Notification BEGIN SELECT RAISE(ABORT, 'notifications down'); END;");
+        }
+        _stripe.Setup(provider => provider.GetChargeFeeAsync("pi_1", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("Stripe unavailable"));
+        Delivers("paid", Paid(checkout));
+
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None));
+
+        Assert.Equal("Stripe unavailable", thrown.Message);
+        using var check = _database.CreateContext();
+        Assert.Equal(StorefrontCheckoutService.MaxSettleAttempts, (await check.StorefrontCheckout.SingleAsync()).SettleAttempts);
+    }
+
     [Fact]
     public async Task ASettlementThatKeepsThrowing_CountsEachAttempt_StopsBeingSweptAtTheLimit_AndAlertsThePlatformOnce()
     {
