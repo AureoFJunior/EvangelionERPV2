@@ -580,6 +580,38 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
         Assert.Equal(2, await context.StorefrontPaymentTransfers.CountAsync());
     }
 
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(false, 1)]
+    public async Task ARunThatLostItsClaim_StopsWithoutMovingMoney_ErrorOrAnAttempt(bool stealBeforeTransfer, int transfers)
+    {
+        var (_, _, checkout) = await StripeCheckoutAsync();
+        TransfersSucceed();
+        var thief = DateTime.UtcNow.AddHours(1);
+        async Task StealAsync()
+        {
+            using var other = _database.CreateContext();
+            await other.StorefrontCheckout.ExecuteUpdateAsync(set => set.SetProperty(c => c.SettlingUntil, thief));
+        }
+        if (stealBeforeTransfer)
+            _stripe.Setup(provider => provider.GetChargeFeeAsync("pi_1", It.IsAny<CancellationToken>()))
+                .Returns(async () => { await StealAsync(); return 1000L; });
+        else
+            _stripe.Setup(provider => provider.CreateTransferAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), "pi_1",
+                    It.IsAny<long>(), It.IsAny<CancellationToken>()))
+                .Returns(async () => { await StealAsync(); return "tr_1"; });
+        Delivers("paid", Paid(checkout));
+
+        await Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None);
+
+        using var context = _database.CreateContext();
+        var saved = await context.StorefrontCheckout.SingleAsync();
+        Assert.Equal(((int)StorefrontCheckoutStatus.Settling, 0), (saved.Status, saved.SettleAttempts));
+        Assert.Equal(thief, saved.SettlingUntil!.Value, TimeSpan.FromMilliseconds(1));
+        Assert.Equal(transfers, await context.StorefrontPaymentTransfers.CountAsync());
+        Assert.Single(await context.Order.ToListAsync());
+    }
+
     [Fact]
     public async Task AClaimLeftByARunThatDied_LapsesAndTheNextRunSettles()
     {

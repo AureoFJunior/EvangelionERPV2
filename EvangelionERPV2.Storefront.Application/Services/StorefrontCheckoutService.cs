@@ -439,15 +439,26 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                 return await _context.StorefrontCheckout.AsNoTracking().FirstAsync(c => c.Id == id, CancellationToken.None);
             }
 
+            var held = until;
+            async Task<bool> RenewClaimAsync()
+            {
+                var next = Now + SettleClaim;
+                if (await _context.StorefrontCheckout.Where(c => c.Id == id && c.SettlingUntil == held)
+                        .ExecuteUpdateAsync(set => set.SetProperty(c => c.SettlingUntil, next), CancellationToken.None) == 0)
+                    return false;
+                held = next;
+                return true;
+            }
+
             try
             {
-                return await SettleClaimedAsync(id, refundLastStore, cancellationToken);
+                return await SettleClaimedAsync(id, refundLastStore, RenewClaimAsync, cancellationToken);
             }
             finally
             {
                 try
                 {
-                    await _context.StorefrontCheckout.Where(c => c.Id == id && c.SettlingUntil == until)
+                    await _context.StorefrontCheckout.Where(c => c.Id == id && c.SettlingUntil == held)
                         .ExecuteUpdateAsync(set => set.SetProperty(c => c.SettlingUntil, (DateTime?)null), CancellationToken.None);
                 }
                 catch (Exception release)
@@ -457,11 +468,12 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
             }
         }
 
-        private async Task<StorefrontCheckout> SettleClaimedAsync(Guid id, bool refundLastStore, CancellationToken cancellationToken)
+        private async Task<StorefrontCheckout> SettleClaimedAsync(Guid id, bool refundLastStore, Func<Task<bool>> renewClaim,
+            CancellationToken cancellationToken)
         {
             try
             {
-                return await SettleOnceAsync(id, refundLastStore, cancellationToken);
+                return await SettleOnceAsync(id, refundLastStore, renewClaim, cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -509,7 +521,8 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
             }
         }
 
-        private async Task<StorefrontCheckout> SettleOnceAsync(Guid id, bool refundLastStore, CancellationToken cancellationToken)
+        private async Task<StorefrontCheckout> SettleOnceAsync(Guid id, bool refundLastStore, Func<Task<bool>> renewClaim,
+            CancellationToken cancellationToken)
         {
             var checkout = await _context.StorefrontCheckout.AsNoTracking().FirstAsync(c => c.Id == id, cancellationToken);
             var quote = Read<StorefrontQuoteDTO>(checkout.QuoteJson);
@@ -521,6 +534,8 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                 if (outcomes.Any(o => o.Slug == stores[index].Slug))
                     continue;
                 cancellationToken.ThrowIfCancellationRequested();
+                if (!await renewClaim())
+                    return await ClaimLostAsync(id, stores[index].Name);
 
                 if (await SettleStoreAsync(checkout, stores[index], forceRefund: refundLastStore && index == stores.Count - 1) is not { } outcome)
                     continue;
@@ -529,7 +544,8 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                 {
                     try
                     {
-                        await EnsureStorePaymentAsync(checkout, stores, index, outcome);
+                        if (!await EnsureStorePaymentAsync(checkout, stores, index, outcome, renewClaim))
+                            return await ClaimLostAsync(id, stores[index].Name);
                     }
                     catch (StripeAdoptionMismatchException mismatch)
                     {
@@ -580,8 +596,15 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
         /// Each store gets its (Subtotal + Shipping) share of what the shopper paid, installment interest included,
         /// and bears the same share of the Stripe fee on transfer. A refund returns the whole share.
         /// </summary>
-        private async Task EnsureStorePaymentAsync(StorefrontCheckout checkout, IReadOnlyList<StorefrontQuoteStoreDTO> stores, int index,
-            StorefrontOutcomeDTO outcome)
+        private async Task<StorefrontCheckout> ClaimLostAsync(Guid id, string store)
+        {
+            Log.Logger.Warning("Limen checkout [{CheckoutId}] lost its settle claim to another run; stopping at {Store}", id, store);
+            return await _context.StorefrontCheckout.AsNoTracking().FirstAsync(c => c.Id == id, CancellationToken.None);
+        }
+
+        /// <returns>False, with no money moved, when this run no longer holds the checkout's settle claim.</returns>
+        private async Task<bool> EnsureStorePaymentAsync(StorefrontCheckout checkout, IReadOnlyList<StorefrontQuoteStoreDTO> stores, int index,
+            StorefrontOutcomeDTO outcome, Func<Task<bool>> renewClaim)
         {
             if (_stripeCheckout is null || string.IsNullOrWhiteSpace(checkout.StripePaymentIntentId) || stores[index].EnterpriseId is not { } enterpriseId)
                 throw new InvalidOperationException("Verified Stripe payment or store identity is missing.");
@@ -589,17 +612,18 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
             var share = AllocateMinor(StripeCheckoutProvider.ToMinor(checkout.TotalWithInterest ?? checkout.TotalValue), weights)[index];
             if (outcome.Outcome == StorefrontOutcomeKind.RefundedOutOfStock)
             {
-                if (await _context.StorefrontPaymentRefunds.AnyAsync(row => row.CheckoutId == checkout.Id && row.EnterpriseId == enterpriseId)) return;
+                if (await _context.StorefrontPaymentRefunds.AnyAsync(row => row.CheckoutId == checkout.Id && row.EnterpriseId == enterpriseId)) return true;
+                if (!await renewClaim()) return false;
                 var refund = await _stripeCheckout.CreateRefundAsync(checkout.Id, enterpriseId, checkout.StripePaymentIntentId, share, CancellationToken.None);
                 await AddOnceAsync(_context.StorefrontPaymentRefunds, new StorefrontPaymentRefund
                 {
                     Id = Guid.NewGuid(), CheckoutId = checkout.Id, EnterpriseId = enterpriseId,
                     StripeRefundId = refund.Id, Status = refund.Status, AmountMinor = share, CreatedAt = Now
                 }, row => row.CheckoutId == checkout.Id && row.EnterpriseId == enterpriseId);
-                return;
+                return true;
             }
 
-            if (await _context.StorefrontPaymentTransfers.AnyAsync(row => row.CheckoutId == checkout.Id && row.EnterpriseId == enterpriseId)) return;
+            if (await _context.StorefrontPaymentTransfers.AnyAsync(row => row.CheckoutId == checkout.Id && row.EnterpriseId == enterpriseId)) return true;
             var destination = await _context.Enterprise.AsNoTracking()
                 .Where(row => row.Id == enterpriseId)
                 .Select(row => row.StripeConnectedAccountId)
@@ -610,6 +634,7 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
             if (amountMinor == 0)
                 Log.Logger.Warning("Limen checkout [{CheckoutId}]: the Stripe fee share covers all of enterprise [{EnterpriseId}]'s share; " +
                     "no transfer, the platform absorbs the excess fee", checkout.Id, enterpriseId);
+            if (amountMinor > 0 && !await renewClaim()) return false;
             var transferId = amountMinor == 0 ? "" : await _stripeCheckout.CreateTransferAsync(checkout.Id, enterpriseId, destination,
                 checkout.StripePaymentIntentId, amountMinor, CancellationToken.None);
             await AddOnceAsync(_context.StorefrontPaymentTransfers, new StorefrontPaymentTransfer
@@ -618,6 +643,7 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                 StripeConnectedAccountId = destination, StripeTransferId = transferId,
                 AmountMinor = amountMinor, CreatedAt = Now
             }, row => row.CheckoutId == checkout.Id && row.EnterpriseId == enterpriseId);
+            return true;
         }
 
         /// <summary>False when a unique index says the row is already there — another delivery or settler won.</summary>
