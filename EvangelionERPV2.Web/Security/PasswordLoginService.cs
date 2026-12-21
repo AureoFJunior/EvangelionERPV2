@@ -33,6 +33,9 @@ namespace EvangelionERPV2.Web.Security
         private const int MaxAttempts = 10;
         private static readonly TimeSpan AttemptWindow = TimeSpan.FromMinutes(15);
 
+        /// <summary>Checked when no account has a password hash, so every refusal costs one hash.</summary>
+        private static readonly string PlaceholderHash = SharedFunctions.HashPassword("placeholder");
+
         private readonly IRepository<Shared.Entities.User> _userRepository;
         private readonly IAttemptLimiter _attempts;
 
@@ -66,6 +69,9 @@ namespace EvangelionERPV2.Web.Security
             var attemptsKey = LockoutKey(candidates.FirstOrDefault()?.UserName ?? normalizedUserName);
             if (countsAttempts && !await _attempts.TryTakeAsync(attemptsKey, MaxAttempts, AttemptWindow))
                 return new PasswordLoginResult(null, false, PasswordLoginFailure.LockedOut);
+
+            if (!candidates.Any(candidate => SharedFunctions.IsPasswordHashFormat(candidate.Password)))
+                SharedFunctions.VerifyPassword(password, PlaceholderHash, out _);
 
             Shared.Entities.User? user = null;
             var needsRehash = false;

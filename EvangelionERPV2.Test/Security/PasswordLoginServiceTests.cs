@@ -32,6 +32,32 @@ namespace EvangelionERPV2.Test.Security
         }
 
         [Fact]
+        public async Task ARefusal_CostsAsMuchForAnUnknownUserNameAsForARealOne()
+        {
+            var real = new PasswordLoginService(BuildUserRepository(BuildUser("correct-horse")).Object, new InMemoryAttemptLimiter());
+            var unknown = new PasswordLoginService(BuildUserRepository().Object, new InMemoryAttemptLimiter());
+
+            var realTime = await FastestRefusalAsync(real);
+            var unknownTime = await FastestRefusalAsync(unknown);
+
+            Assert.True(unknownTime > realTime / 4, $"unknown {unknownTime}, real {realTime}");
+
+            static async Task<TimeSpan> FastestRefusalAsync(PasswordLoginService service)
+            {
+                var fastest = TimeSpan.MaxValue;
+                for (var i = 0; i < 5; i++)
+                {
+                    var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                    await service.AuthenticateAsync(SharedUserName, "wrong");
+                    var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+                    fastest = elapsed < fastest ? elapsed : fastest;
+                }
+
+                return fastest;
+            }
+        }
+
+        [Fact]
         public async Task WithLockout_ASuccessStartsTheCountOver_AndOtherCallersAreNotCounted()
         {
             var attempts = new InMemoryAttemptLimiter();
