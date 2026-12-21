@@ -113,7 +113,7 @@ namespace EvangelionERPV2.Web.Logging
                 NotFoundDatabaseException => StatusCodes.Status204NoContent,
                 PeriodClosedException or CreditLimitExceededException => StatusCodes.Status409Conflict,
 
-                MessageBrokerUnavailableException => StatusCodes.Status503ServiceUnavailable,
+                MessageBrokerUnavailableException or AttemptLimiterUnavailableException => StatusCodes.Status503ServiceUnavailable,
 
                 _ => StatusCodes.Status500InternalServerError
             };

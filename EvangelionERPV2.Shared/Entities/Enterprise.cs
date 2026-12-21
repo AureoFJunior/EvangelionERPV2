@@ -62,6 +62,10 @@ namespace EvangelionERPV2.Shared.Entities
         /// </summary>
         public bool PixPaymentsEnabled { get; set; }
 
+        /// <summary>Largest discount a cashier may give alone, as a percentage of the sale. Above it a supervisor must approve.</summary>
+        [Column(TypeName = "decimal(5,2)")]
+        public decimal PdvCashierDiscountLimitPercent { get; set; }
+
         #region Storefront (Limen)
 
         /// <summary>Invisible to the storefront until this is set; see <c>SPEC-ecommerce-storefront.md</c> §4.2.</summary>

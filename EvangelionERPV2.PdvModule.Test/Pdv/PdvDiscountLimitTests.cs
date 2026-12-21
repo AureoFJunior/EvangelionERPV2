@@ -1,0 +1,213 @@
+using EvangelionERPV2.OrderModule.Application.Interface;
+using EvangelionERPV2.PdvModule.Application.Interface;
+using EvangelionERPV2.PdvModule.Application.Services;
+using EvangelionERPV2.ProductModule.Application.Interface;
+using EvangelionERPV2.Shared.Context;
+using EvangelionERPV2.Shared.DTOs;
+using EvangelionERPV2.Shared.Entities;
+using EvangelionERPV2.Shared.Enums;
+using EvangelionERPV2.Shared.Repositories;
+using Microsoft.EntityFrameworkCore;
+using Moq;
+
+namespace EvangelionERPV2.PdvModule.Test
+{
+    /// <summary>A discount above the shop's cashier limit needs an approval the server itself verified.</summary>
+    public class PdvDiscountLimitTests : IDisposable
+    {
+        private const string Terminal = "CAIXA-01";
+        private static readonly PdvSaleAuthority Cashier = new(Terminal, MayDiscount: true);
+
+        private readonly PdvTestContext _database = new();
+        private readonly Guid _enterpriseId = Guid.NewGuid();
+        private readonly Guid _userId = Guid.NewGuid();
+        private readonly Guid _sessionId = Guid.NewGuid();
+        private readonly Guid _productId = Guid.NewGuid();
+        private readonly AppDbContext _context;
+        private readonly PdvService _service;
+
+        public PdvDiscountLimitTests()
+        {
+            _context = _database.CreateContext();
+
+            var orders = new Mock<IOrderService<Order>>();
+            orders.Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()))
+                .ReturnsAsync((Order order, bool _, bool _, string? _) => { order.Id = Guid.NewGuid(); return order; });
+
+            _service = new PdvService(_context,
+                new Repository<CashSession>(_context),
+                new Repository<CashMovement>(_context),
+                new Repository<PdvSale>(_context),
+                new Repository<PdvSalePayment>(_context),
+                orders.Object,
+                new Mock<IProductService<Product>>().Object,
+                new Repository<PdvCharge>(_context),
+                PixProviderStubs.Object());
+        }
+
+        public void Dispose() => _database.Dispose();
+
+        [Theory]
+        [InlineData(0, 100, 0, true)]
+        [InlineData(0, 99.99, 0.01, false)]
+        [InlineData(10, 90, 10, true)]
+        [InlineData(10, 89, 11, false)]
+        [InlineData(10, 89, 0, false)]
+        [InlineData(0, 100, 5, false)]
+        [InlineData(0, 120, 0, true)]
+        public async Task OnlineSales_AreHeldToTheLimit_ByDeclaredDiscountOrCatalogGap(
+            double limit, double charged, double declared, bool isAccepted)
+        {
+            await SeedAsync((decimal)limit);
+            var result = await SyncAsync(Sale((decimal)charged, (decimal)declared));
+
+            Assert.Equal(isAccepted ? null : PdvSaleSyncResultDTO.DiscountApprovalRequired, result.RejectCode);
+            Assert.Equal(isAccepted ? 1 : 0, await _context.PdvSale.CountAsync());
+        }
+
+        [Fact]
+        public async Task ALineAboveTheCatalog_DoesNotHideAnotherLinesDiscount()
+        {
+            await SeedAsync(0);
+            var other = await AddProductAsync(100m);
+            var sale = Sale(50m, 0m);
+            sale.Items = [.. sale.Items, new PdvSaleItemRequestDTO { ProductId = other, Quantity = 1, Value = 150m }];
+            sale.Payments = [new PdvSalePaymentRequestDTO { Method = (int)EnumPaymentMethod.Cash, Amount = 200m }];
+
+            Assert.Equal(PdvSaleSyncResultDTO.DiscountApprovalRequired, (await SyncAsync(sale)).RejectCode);
+        }
+
+        [Fact]
+        public async Task ARefusedOnlineSale_CanBeSentAgainOnceApproved()
+        {
+            await SeedAsync(0);
+            var sale = Sale(80m, 20m);
+            await SyncAsync(sale);
+
+            var approval = await ApproveAsync(sale);
+            var result = await SyncAsync(sale);
+            var resent = await SyncAsync(sale);
+
+            Assert.Equal((int)EnumPdvSaleStatus.Synced, result.Status);
+            Assert.True(resent.WasAlreadyRecorded);
+            var stored = await _context.PdvSale.AsNoTracking().SingleAsync();
+            Assert.Equal(approval.ClientOverrideId, stored.DiscountApprovalId);
+            Assert.False(stored.NeedsReview);
+        }
+
+        [Theory]
+        [InlineData("outcome")]
+        [InlineData("sale")]
+        [InlineData("terminal")]
+        [InlineData("action")]
+        [InlineData("amount")]
+        [InlineData("tenant")]
+        [InlineData("supervisor")]
+        public async Task AnApprovalForSomethingElse_DoesNotCoverTheSale(string field)
+        {
+            await SeedAsync(0);
+            var sale = Sale(80m, 20m);
+            await ApproveAsync(sale, approval =>
+            {
+                switch (field)
+                {
+                    case "outcome": approval.Outcome = (int)EnumPdvApprovalOutcome.Unverified; break;
+                    case "sale": approval.ClientSaleId = Guid.NewGuid(); break;
+                    case "terminal": approval.TerminalId = "CAIXA-02"; break;
+                    case "action": approval.Permission = "pdv.item.void"; break;
+                    case "amount": approval.Amount = 19.99m; break;
+                    case "tenant": approval.EnterpriseId = Guid.NewGuid(); break;
+                    case "supervisor": approval.SupervisorUserId = Guid.NewGuid(); break;
+                }
+            });
+
+            Assert.Equal(PdvSaleSyncResultDTO.DiscountApprovalRequired, (await SyncAsync(sale)).RejectCode);
+        }
+
+        [Fact]
+        public async Task AnOfflineSaleWithoutAVerifiedApproval_IsAcceptedAndListedForReview()
+        {
+            await SeedAsync(5);
+            var sale = Sale(80m, 0m);
+            sale.SoldOffline = true;
+            sale.DiscountApproval = new PdvDiscountApprovalRequestDTO { ApprovalId = Guid.NewGuid(), SupervisorUserId = Guid.NewGuid() };
+
+            Assert.Equal((int)EnumPdvSaleStatus.Synced, (await SyncAsync(sale)).Status);
+
+            var flagged = Assert.Single(await _service.GetSalesNeedingReviewAsync(_enterpriseId, null, 50));
+            Assert.Equal(20m, flagged.CatalogDifference);
+            var line = Assert.Single(flagged.Lines);
+            Assert.Equal((100m, 80m), (line.CatalogPrice, line.ChargedPrice));
+            Assert.Null((await _context.PdvSale.AsNoTracking().SingleAsync()).DiscountApprovalId);
+            Assert.Empty(await _service.GetSalesNeedingReviewAsync(Guid.NewGuid(), null, 50));
+        }
+
+        [Fact]
+        public async Task AnOfflineSaleWithinTheLimit_IsNotListed()
+        {
+            await SeedAsync(20);
+            var sale = Sale(80m, 20m);
+            sale.SoldOffline = true;
+            await SyncAsync(sale);
+
+            Assert.Empty(await _service.GetSalesNeedingReviewAsync(_enterpriseId, null, 50));
+        }
+
+        [Fact]
+        public async Task ACallerWhoMayNotDiscount_HasNoLimitToUse()
+        {
+            await SeedAsync(50);
+
+            Assert.NotNull((await _service.SyncSaleAsync(Sale(90m, 10m), _enterpriseId, _userId,
+                Cashier with { MayDiscount = false })).RejectCode);
+            Assert.NotNull((await _service.SyncSaleAsync(Sale(90m, 10m), _enterpriseId, _userId)).RejectCode);
+        }
+
+        private Task<PdvSaleSyncResultDTO> SyncAsync(PdvSaleSyncRequestDTO sale) =>
+            _service.SyncSaleAsync(sale, _enterpriseId, _userId, Cashier);
+
+        private async Task SeedAsync(decimal limitPercent)
+        {
+            _context.Enterprise.Add(new Enterprise { Id = _enterpriseId, Name = "Loja", PdvCashierDiscountLimitPercent = limitPercent });
+            await AddProductAsync(100m, _productId);
+            await _service.OpenSessionAsync(new OpenCashSessionRequestDTO
+            {
+                ClientSessionId = _sessionId, TerminalId = Terminal, OpeningFloat = 0m, OpenedAt = DateTime.UtcNow
+            }, _enterpriseId, _userId);
+        }
+
+        private async Task<Guid> AddProductAsync(decimal price, Guid? id = null)
+        {
+            var product = new Product { Id = id ?? Guid.NewGuid(), Name = "Item", EnterpriseId = _enterpriseId, DefaultValue = price, IsActive = true };
+            _context.Product.Add(product);
+            await _context.SaveChangesAsync();
+            return product.Id;
+        }
+
+        private async Task<PdvOverrideAudit> ApproveAsync(PdvSaleSyncRequestDTO sale, Action<PdvOverrideAudit>? change = null)
+        {
+            var approval = PdvOverrideAudit.Record(_enterpriseId, Guid.NewGuid(), Guid.NewGuid(), _userId, Terminal,
+                sale.ClientSaleId, PdvSaleAuthority.OverrideDiscountPermission, EnumPdvApprovalOutcome.Approved,
+                DateTime.UtcNow, sale.DiscountAmount);
+            sale.DiscountApproval = new PdvDiscountApprovalRequestDTO
+            {
+                ApprovalId = approval.ClientOverrideId, SupervisorUserId = approval.SupervisorUserId
+            };
+            change?.Invoke(approval);
+            _context.PdvOverrideAudit.Add(approval);
+            await _context.SaveChangesAsync();
+            return approval;
+        }
+
+        private PdvSaleSyncRequestDTO Sale(decimal charged, decimal declared) => new()
+        {
+            ClientSaleId = Guid.NewGuid(),
+            ClientSessionId = _sessionId,
+            TerminalId = Terminal,
+            SoldAtLocal = DateTime.UtcNow,
+            DiscountAmount = declared,
+            Items = [new PdvSaleItemRequestDTO { ProductId = _productId, Quantity = 1m, Value = charged }],
+            Payments = [new PdvSalePaymentRequestDTO { Method = (int)EnumPaymentMethod.Cash, Amount = charged }]
+        };
+    }
+}

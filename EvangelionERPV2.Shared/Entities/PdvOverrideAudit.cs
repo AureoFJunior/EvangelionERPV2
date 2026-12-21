@@ -1,3 +1,4 @@
+using EvangelionERPV2.Shared.Enums;
 using Microsoft.EntityFrameworkCore;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
@@ -35,6 +36,12 @@ namespace EvangelionERPV2.Shared.Entities
         [MaxLength(64)]
         public string Permission { get; set; } = string.Empty;
 
+        /// <summary>What the till asked approval for, in money. Zero when the action has no amount.</summary>
+        public decimal Amount { get; set; }
+
+        /// <summary><see cref="EnumPdvApprovalOutcome"/>. Decided by the server; a till's own claim is never stored here.</summary>
+        public int Outcome { get; set; }
+
         public bool Succeeded { get; set; }
 
         /// <summary>When it happened, per the terminal clock, in UTC.</summary>
@@ -48,8 +55,9 @@ namespace EvangelionERPV2.Shared.Entities
             string terminalId,
             Guid clientSaleId,
             string permission,
-            bool succeeded,
-            DateTime occurredAt) =>
+            EnumPdvApprovalOutcome outcome,
+            DateTime occurredAt,
+            decimal amount = 0m) =>
             new()
             {
                 Id = Guid.NewGuid(),
@@ -60,7 +68,9 @@ namespace EvangelionERPV2.Shared.Entities
                 TerminalId = terminalId,
                 ClientSaleId = clientSaleId,
                 Permission = permission,
-                Succeeded = succeeded,
+                Amount = amount,
+                Outcome = (int)outcome,
+                Succeeded = outcome == EnumPdvApprovalOutcome.Approved,
                 OccurredAt = occurredAt
             };
     }

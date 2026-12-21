@@ -63,6 +63,7 @@ namespace EvangelionERPV2.Web.Security
             Enterprise.Update,
             Enterprise.Delete,
             Enterprise.Manage,
+            Enterprise.SetTillDiscountLimit,
 
             NFe.Read,
             NFe.Issue,
@@ -292,6 +293,9 @@ namespace EvangelionERPV2.Web.Security
             public const string Update = "enterprise.update";
             public const string Delete = "enterprise.delete";
             public const string Manage = "enterprise.manage";
+
+            /// <summary>Set the largest discount a cashier may give alone. Outside <c>pdv.*</c> so no till token can hold it.</summary>
+            public const string SetTillDiscountLimit = "enterprise.till-discount.update";
         }
 
         public static class NFe

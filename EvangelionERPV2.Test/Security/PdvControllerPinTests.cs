@@ -114,7 +114,7 @@ namespace EvangelionERPV2.Test.Security
 
             var listed = Assert.Single(verifiers);
             Assert.Equal(supervisor.Id, listed.UserId);
-            Assert.Equal(supervisor.PdvPinVerifier, listed.PinVerifier);
+            Assert.DoesNotContain(supervisor.PdvPinVerifier!, System.Text.Json.JsonSerializer.Serialize(verifiers));
             Assert.All(listed.Permissions, permission => Assert.StartsWith("pdv.", permission));
         }
 

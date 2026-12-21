@@ -487,6 +487,8 @@ static void ConfigureIoC(WebApplicationBuilder builder)
     });
 
     builder.Services.AddScoped<PasswordLoginService>();
+    builder.Services.AddSingleton<PdvApprovalKey>();
+    builder.Services.AddScoped<PdvApprovalService>();
 }
 
 static void SetupCors(WebApplicationBuilder builder)

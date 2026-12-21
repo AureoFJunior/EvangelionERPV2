@@ -1,3 +1,4 @@
+using System.Text.Json;
 using EvangelionERPV2.OrderModule.Application.Interface;
 using EvangelionERPV2.PdvModule.Application.Interface;
 using EvangelionERPV2.ProductModule.Application.Interface;
@@ -322,7 +323,7 @@ namespace EvangelionERPV2.PdvModule.Application.Services
                 query = query.Where(audit => audit.OccurredAt >= since);
 
             if (onlyRefused == true)
-                query = query.Where(audit => !audit.Succeeded);
+                query = query.Where(audit => audit.Outcome != (int)EnumPdvApprovalOutcome.Approved);
 
             return await query
                 .OrderByDescending(audit => audit.OccurredAt)
@@ -334,7 +335,9 @@ namespace EvangelionERPV2.PdvModule.Application.Services
                     SupervisorUserId = audit.SupervisorUserId,
                     OperatorUserId = audit.OperatorUserId,
                     Permission = audit.Permission,
-                    Succeeded = audit.Succeeded,
+                    Amount = audit.Amount,
+                    Succeeded = audit.Outcome == (int)EnumPdvApprovalOutcome.Approved,
+                    Outcome = audit.Outcome,
                     OccurredAt = audit.OccurredAt
                 })
                 .ToListAsync();
@@ -385,7 +388,8 @@ namespace EvangelionERPV2.PdvModule.Application.Services
         /// stable external reference, so either path resumes rather than selling the basket twice.
         /// The unique indexes are what make both claims durable across processes.
         /// </remarks>
-        public async Task<PdvSaleSyncResultDTO> SyncSaleAsync(PdvSaleSyncRequestDTO request, Guid enterpriseId, Guid userId)
+        public async Task<PdvSaleSyncResultDTO> SyncSaleAsync(
+            PdvSaleSyncRequestDTO request, Guid enterpriseId, Guid userId, PdvSaleAuthority? authority = null)
         {
             ArgumentNullException.ThrowIfNull(request);
             AssertTenant(enterpriseId);
@@ -401,23 +405,35 @@ namespace EvangelionERPV2.PdvModule.Application.Services
             if (payments.Count == 0)
                 throw new ArgumentException("A sale must have at least one payment.");
 
-            var claimed = await ClaimAsync(request, enterpriseId, userId);
+            var sale = await ClaimAsync(request, items, enterpriseId, userId, authority);
 
-            if (claimed.Sale.Status == (int)EnumPdvSaleStatus.Synced || claimed.Sale.Status == (int)EnumPdvSaleStatus.Rejected)
-                return Describe(claimed.Sale, wasAlreadyRecorded: true);
+            if (sale == null)
+            {
+                return new PdvSaleSyncResultDTO
+                {
+                    ClientSaleId = request.ClientSaleId,
+                    Status = (int)EnumPdvSaleStatus.Rejected,
+                    RejectCode = PdvSaleSyncResultDTO.DiscountApprovalRequired,
+                    RejectReason = "Desconto acima do limite sem aprovação verificada. "
+                        + "Os preços deste caixa podem estar desatualizados: sincronize e tente de novo."
+                };
+            }
 
-            var started = await TryStartProcessingAsync(claimed.Sale.Id);
+            if (sale.Status == (int)EnumPdvSaleStatus.Synced || sale.Status == (int)EnumPdvSaleStatus.Rejected)
+                return Describe(sale, wasAlreadyRecorded: true);
+
+            var started = await TryStartProcessingAsync(sale.Id);
             if (!started.Acquired)
                 return Describe(started.Sale, wasAlreadyRecorded: true);
 
-            claimed.Sale = started.Sale;
+            sale = started.Sale;
 
             var expectedTotal = items.Sum(item => decimal.Round(item.Value * item.Quantity, 2, MidpointRounding.AwayFromZero));
             var tendered = payments.Sum(payment => payment.Amount);
 
             if (decimal.Round(tendered, 2, MidpointRounding.AwayFromZero) != expectedTotal)
             {
-                return await RejectAsync(claimed.Sale,
+                return await RejectAsync(sale,
                     $"Payments total {tendered:0.00} but the sale is worth {expectedTotal:0.00}.");
             }
 
@@ -427,19 +443,19 @@ namespace EvangelionERPV2.PdvModule.Application.Services
 
             if (uncodedCard != null)
             {
-                return await RejectAsync(claimed.Sale,
+                return await RejectAsync(sale,
                     "Um pagamento em cartão precisa do código de autorização.");
             }
 
             if (payments.Any(payment => payment.Method == (int)EnumPaymentMethod.Mixed))
             {
-                return await RejectAsync(claimed.Sale,
+                return await RejectAsync(sale,
                     "Mixed is not a tender — send each payment with its own method.");
             }
 
             try
             {
-                if (claimed.Sale.OrderId == null)
+                if (sale.OrderId == null)
                 {
                     var externalReference = SaleExternalReference(request.ClientSaleId);
                     var order = await _orderService.GetByExternalReferenceAsync(enterpriseId, externalReference);
@@ -461,28 +477,28 @@ namespace EvangelionERPV2.PdvModule.Application.Services
                         }
                     }
 
-                    claimed.Sale.OrderId = order.Id;
-                    claimed.Sale.UpdatedAt = DateTime.UtcNow;
+                    sale.OrderId = order.Id;
+                    sale.UpdatedAt = DateTime.UtcNow;
 
-                    _saleRepository.Update(claimed.Sale);
+                    _saleRepository.Update(sale);
                     await _saleRepository.CommitAsync();
                 }
 
-                await CompleteAsync(claimed.Sale, payments, enterpriseId, userId);
+                await CompleteAsync(sale, payments, enterpriseId, userId);
 
-                return Describe(claimed.Sale, wasAlreadyRecorded: false);
+                return Describe(sale, wasAlreadyRecorded: false);
             }
             catch (PeriodClosedException exception)
             {
-                return await RejectAsync(claimed.Sale, exception.Message);
+                return await RejectAsync(sale, exception.Message);
             }
             catch (CreditLimitExceededException exception)
             {
-                return await RejectAsync(claimed.Sale, exception.Message);
+                return await RejectAsync(sale, exception.Message);
             }
             catch (Exception exception)
             {
-                await ReleaseProcessingClaimAsync(claimed.Sale.Id);
+                await ReleaseProcessingClaimAsync(sale.Id);
                 Log.Logger.Error("PDV sale [{ClientSaleId}] failed to sync. ErrorType={ErrorType}",
                     request.ClientSaleId, exception.GetType().Name);
                 throw;
@@ -532,18 +548,24 @@ namespace EvangelionERPV2.PdvModule.Application.Services
         }
 
         /// <summary>
-        /// Takes the idempotency claim, or hands back the one that already exists.
+        /// Takes the idempotency claim, or hands back the one that already exists. Null when the sale's
+        /// discount needs an approval it does not have: nothing is recorded, so it can be sent again.
         /// </summary>
-        private async Task<(PdvSale Sale, bool WasExisting)> ClaimAsync(
-            PdvSaleSyncRequestDTO request, Guid enterpriseId, Guid userId)
+        private async Task<PdvSale?> ClaimAsync(
+            PdvSaleSyncRequestDTO request, List<PdvSaleItemRequestDTO> items, Guid enterpriseId, Guid userId,
+            PdvSaleAuthority? authority)
         {
             var existing = await _appDbContext.PdvSale
                 .FirstOrDefaultAsync(sale => sale.EnterpriseId == enterpriseId && sale.ClientSaleId == request.ClientSaleId);
 
             if (existing != null)
-                return (existing, true);
+                return existing;
 
             var session = await RequireSessionAsync(request.ClientSessionId, enterpriseId);
+
+            var discount = await CheckDiscountAsync(request, items, enterpriseId, authority);
+            if (!discount.IsAllowed && !request.SoldOffline)
+                return null;
 
             var sale = new PdvSale
             {
@@ -551,9 +573,13 @@ namespace EvangelionERPV2.PdvModule.Application.Services
                 EnterpriseId = enterpriseId,
                 ClientSaleId = request.ClientSaleId,
                 CashSessionId = session.Id,
-                TerminalId = string.IsNullOrWhiteSpace(request.TerminalId) ? session.TerminalId : request.TerminalId.Trim(),
+                TerminalId = authority?.TerminalId
+                    ?? (string.IsNullOrWhiteSpace(request.TerminalId) ? session.TerminalId : request.TerminalId.Trim()),
                 UserId = userId,
                 DiscountAmount = request.DiscountAmount,
+                DiscountApprovalId = discount.ApprovalId,
+                NeedsReview = !discount.IsAllowed,
+                ReviewLines = discount.IsAllowed ? null : JsonSerializer.Serialize(discount.Lines),
                 SurchargeAmount = request.SurchargeAmount,
                 SoldAtLocal = request.SoldAtLocal == default ? DateTime.UtcNow : request.SoldAtLocal,
                 Status = (int)EnumPdvSaleStatus.Pending,
@@ -565,7 +591,7 @@ namespace EvangelionERPV2.PdvModule.Application.Services
             {
                 await _saleRepository.CreateAsync(sale);
                 await _saleRepository.CommitAsync();
-                return (sale, false);
+                return sale;
             }
             catch (DbUpdateException)
             {
@@ -578,8 +604,100 @@ namespace EvangelionERPV2.PdvModule.Application.Services
                 if (winner == null)
                     throw;
 
-                return (winner, true);
+                return winner;
             }
+        }
+
+        /// <summary>
+        /// Whether the sale's discount is within the cashier limit or covered by a verified approval.
+        /// The discount is the larger of what the till declared and what its lines were charged below
+        /// the catalog. <see cref="Product.DefaultValue"/> already is the promotional price while a
+        /// promotion runs. A line charged above the catalog never offsets another line's discount.
+        /// </summary>
+        private async Task<DiscountCheck> CheckDiscountAsync(
+            PdvSaleSyncRequestDTO request, List<PdvSaleItemRequestDTO> items, Guid enterpriseId, PdvSaleAuthority? authority)
+        {
+            var productIds = items.Select(item => item.ProductId).Distinct().ToList();
+            var catalog = await _appDbContext.Product
+                .AsNoTracking()
+                .Where(product => product.EnterpriseId == enterpriseId && productIds.Contains(product.Id))
+                .ToDictionaryAsync(product => product.Id, product => product.DefaultValue);
+
+            var lines = items.Select(item => new PdvReviewLineDTO
+            {
+                ProductId = item.ProductId,
+                Quantity = item.Quantity,
+                CatalogPrice = catalog.GetValueOrDefault(item.ProductId, item.Value),
+                ChargedPrice = item.Value
+            }).ToList();
+
+            var discount = Math.Max(RoundMoney(request.DiscountAmount), CatalogDifference(lines));
+            if (discount <= 0)
+                return new DiscountCheck(true, null, lines);
+
+            var limitPercent = authority?.MayDiscount == true
+                ? await _appDbContext.Enterprise.AsNoTracking()
+                    .Where(enterprise => enterprise.Id == enterpriseId)
+                    .Select(enterprise => enterprise.PdvCashierDiscountLimitPercent)
+                    .FirstOrDefaultAsync()
+                : 0m;
+
+            var gross = lines.Sum(line => Math.Max(line.CatalogPrice, line.ChargedPrice) * line.Quantity);
+            if (discount <= RoundMoney(gross * limitPercent / 100m))
+                return new DiscountCheck(true, null, lines);
+
+            if (request.DiscountApproval is not { } claimedApproval || authority?.TerminalId is not { } terminalId)
+                return new DiscountCheck(false, null, lines);
+
+            var isCovered = await _appDbContext.PdvOverrideAudit.AsNoTracking().AnyAsync(approval =>
+                approval.EnterpriseId == enterpriseId
+                && approval.ClientOverrideId == claimedApproval.ApprovalId
+                && approval.SupervisorUserId == claimedApproval.SupervisorUserId
+                && approval.Outcome == (int)EnumPdvApprovalOutcome.Approved
+                && approval.TerminalId == terminalId
+                && approval.ClientSaleId == request.ClientSaleId
+                && approval.Permission == PdvSaleAuthority.OverrideDiscountPermission
+                && approval.Amount >= discount);
+
+            return new DiscountCheck(isCovered, isCovered ? claimedApproval.ApprovalId : null, lines);
+        }
+
+        private static decimal CatalogDifference(IEnumerable<PdvReviewLineDTO> lines) =>
+            RoundMoney(lines.Sum(line => Math.Max(0m, line.CatalogPrice - line.ChargedPrice) * line.Quantity));
+
+        private static decimal RoundMoney(decimal value) => decimal.Round(value, 2, MidpointRounding.AwayFromZero);
+
+        private sealed record DiscountCheck(bool IsAllowed, Guid? ApprovalId, List<PdvReviewLineDTO> Lines);
+
+        /// <inheritdoc />
+        public async Task<IReadOnlyList<PdvSaleReviewDTO>> GetSalesNeedingReviewAsync(Guid enterpriseId, DateTime? since, int take)
+        {
+            AssertTenant(enterpriseId);
+
+            var sales = await _appDbContext.PdvSale
+                .AsNoTracking()
+                .Where(sale => sale.EnterpriseId == enterpriseId && sale.NeedsReview
+                    && sale.Status != (int)EnumPdvSaleStatus.Rejected
+                    && (since == null || sale.CreatedAt >= since))
+                .OrderByDescending(sale => sale.CreatedAt)
+                .Take(Math.Clamp(take, 1, MaxOverrideAuditPageSize))
+                .ToListAsync();
+
+            return sales.Select(sale =>
+            {
+                var lines = JsonSerializer.Deserialize<List<PdvReviewLineDTO>>(sale.ReviewLines ?? "[]") ?? [];
+                return new PdvSaleReviewDTO
+                {
+                    ClientSaleId = sale.ClientSaleId,
+                    OrderId = sale.OrderId,
+                    TerminalId = sale.TerminalId,
+                    OperatorUserId = sale.UserId,
+                    SoldAt = sale.SoldAtLocal,
+                    DeclaredDiscount = sale.DiscountAmount,
+                    CatalogDifference = CatalogDifference(lines),
+                    Lines = lines
+                };
+            }).ToList();
         }
 
         private Order BuildOrder(PdvSaleSyncRequestDTO request, List<PdvSaleItemRequestDTO> items,

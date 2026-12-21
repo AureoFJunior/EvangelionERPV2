@@ -975,6 +975,10 @@ namespace EvangelionERPV2.Shared.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(450)");
 
+                    b.Property<decimal>("PdvCashierDiscountLimitPercent")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(5,2)");
+
                     b.Property<string>("PhoneNumber")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
@@ -2543,6 +2547,10 @@ namespace EvangelionERPV2.Shared.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<decimal>("Amount")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
                     b.Property<Guid>("ClientOverrideId")
                         .HasColumnType("uniqueidentifier");
 
@@ -2563,6 +2571,9 @@ namespace EvangelionERPV2.Shared.Migrations
 
                     b.Property<Guid>("OperatorUserId")
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Outcome")
+                        .HasColumnType("int");
 
                     b.Property<string>("Permission")
                         .IsRequired()
@@ -2610,10 +2621,16 @@ namespace EvangelionERPV2.Shared.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("decimal(18,2)");
 
+                    b.Property<Guid?>("DiscountApprovalId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<Guid>("EnterpriseId")
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<bool?>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("NeedsReview")
                         .HasColumnType("bit");
 
                     b.Property<Guid?>("OrderId")
@@ -2622,6 +2639,9 @@ namespace EvangelionERPV2.Shared.Migrations
                     b.Property<string>("RejectReason")
                         .HasMaxLength(400)
                         .HasColumnType("nvarchar(400)");
+
+                    b.Property<string>("ReviewLines")
+                        .HasColumnType("nvarchar(max)");
 
                     b.Property<DateTime>("SoldAtLocal")
                         .HasColumnType("datetime2");
@@ -2655,6 +2675,10 @@ namespace EvangelionERPV2.Shared.Migrations
 
                     b.HasIndex("EnterpriseId", "ClientSaleId")
                         .IsUnique();
+
+                    b.HasIndex("EnterpriseId", "DiscountApprovalId")
+                        .IsUnique()
+                        .HasFilter("[DiscountApprovalId] IS NOT NULL");
 
                     b.ToTable("PdvSale");
                 });

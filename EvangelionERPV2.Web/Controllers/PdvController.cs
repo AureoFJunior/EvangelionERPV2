@@ -83,6 +83,7 @@ namespace EvangelionERPV2.Web.Controllers
         private readonly PasswordLoginService _passwordLogin;
         private readonly TokenService _tokenService;
         private readonly IPermissionEvaluator? _permissionEvaluator;
+        private readonly PdvApprovalService? _approvals;
 
         public PdvController(
             IPdvService pdvService,
@@ -94,7 +95,8 @@ namespace EvangelionERPV2.Web.Controllers
             INFeFiscalSettingsService fiscalSettingsService,
             PasswordLoginService passwordLogin,
             TokenService tokenService,
-            IPermissionEvaluator? permissionEvaluator = null)
+            IPermissionEvaluator? permissionEvaluator = null,
+            PdvApprovalService? approvals = null)
         {
             _pdvService = pdvService;
             _terminalRepository = terminalRepository;
@@ -106,6 +108,7 @@ namespace EvangelionERPV2.Web.Controllers
             _passwordLogin = passwordLogin;
             _tokenService = tokenService;
             _permissionEvaluator = permissionEvaluator;
+            _approvals = approvals;
         }
 
         /// <summary>
@@ -204,7 +207,7 @@ namespace EvangelionERPV2.Web.Controllers
             _terminalRepository.Update(terminal);
             await _terminalRepository.CommitAsync();
 
-            var token = _tokenService.GenerateToken(BuildPdvClaims(login.User, terminal.EnterpriseId));
+            var token = _tokenService.GenerateToken(BuildPdvClaims(login.User, terminal));
             var refreshToken = _tokenService.GenerateRefreshToken();
             await _tokenService.SaveRefreshTokenAsync(login.User.Id, refreshToken, RefreshTokenKind.Till);
 
@@ -270,7 +273,7 @@ namespace EvangelionERPV2.Web.Controllers
         /// The types must match that method or every existing authorization handler fails on these
         /// tokens.
         /// </summary>
-        private static IEnumerable<Claim> BuildPdvClaims(Shared.Entities.User user, Guid enterpriseId)
+        private static IEnumerable<Claim> BuildPdvClaims(Shared.Entities.User user, PdvTerminal terminal)
         {
             var userId = user.Id.ToString();
 
@@ -282,8 +285,9 @@ namespace EvangelionERPV2.Web.Controllers
                 new Claim(ClaimTypes.NameIdentifier, userId),
                 new Claim(ClaimTypes.Sid, userId),
                 new Claim("uid", userId),
-                new Claim(ClaimTypes.GroupSid, enterpriseId.ToString()),
-                new Claim(PdvTokenScope.ClaimType, PdvTokenScope.ClaimValue)
+                new Claim(ClaimTypes.GroupSid, terminal.EnterpriseId.ToString()),
+                new Claim(PdvTokenScope.ClaimType, PdvTokenScope.ClaimValue),
+                new Claim(PdvTokenScope.TerminalClaimType, terminal.Id.ToString())
             ];
         }
 
@@ -326,8 +330,8 @@ namespace EvangelionERPV2.Web.Controllers
         }
 
         /// <summary>
-        /// Returns the supervisors a till may ask to authorise an override, with the verifier it
-        /// checks their PIN against.
+        /// Returns the supervisors a till may ask to authorise an override. The PIN is checked here,
+        /// never at the till, so nothing derived from it is returned.
         /// </summary>
         [HttpGet]
         [Authorize(Policy = "rbac:" + RbacPermissions.Pdv.Operate)]
@@ -354,7 +358,6 @@ namespace EvangelionERPV2.Web.Controllers
                 {
                     UserId = item.User.Id,
                     DisplayName = $"{item.User.FirstName} {item.User.LastName}".Trim(),
-                    PinVerifier = item.User.PdvPinVerifier!,
                     Permissions = item.Permissions
                 })
                 .ToList();
@@ -390,44 +393,116 @@ namespace EvangelionERPV2.Web.Controllers
                 string.IsNullOrWhiteSpace(request.Permission))
                 return BadRequest("clientOverrideId, supervisorUserId and permission are required.");
 
-            var terminalId = (request.TerminalId ?? string.Empty).Trim();
-            if (terminalId.Length > MaxTerminalIdLength)
-                return BadRequest("terminalId is too long.");
+            if (_approvals == null)
+                return StatusCode(StatusCodes.Status503ServiceUnavailable);
 
-            var existing = await _overrideAuditRepository.GetAllAsync(
-                1, 1, x => x.EnterpriseId == enterpriseId && x.ClientOverrideId == request.ClientOverrideId);
-
-            if (existing.Any())
-            {
-                return Ok(new RegisterOverrideResponseDTO
-                {
-                    ClientOverrideId = request.ClientOverrideId,
-                    WasAlreadyRecorded = true
-                });
-            }
-
-            await _overrideAuditRepository.CreateAsync(PdvOverrideAudit.Record(
-                enterpriseId,
-                request.ClientOverrideId,
-                request.SupervisorUserId,
-                operatorUserId.Value,
-                terminalId,
-                request.ClientSaleId,
-                request.Permission.Trim(),
-                request.Succeeded,
-                request.OccurredAt));
-
-            await _overrideAuditRepository.CommitAsync();
-
-            Log.Logger.Information(
-                "PDV override recorded. TerminalId={TerminalId} Permission={Permission} Succeeded={Succeeded}",
-                terminalId, request.Permission, request.Succeeded);
+            var (_, wasAlreadyRecorded) = await _approvals.VerifyProofAsync(
+                new PdvApprovalClaim(
+                    enterpriseId,
+                    request.ClientOverrideId,
+                    await GetTokenTerminalAsync(enterpriseId),
+                    operatorUserId.Value,
+                    request.SupervisorUserId,
+                    request.ClientSaleId,
+                    request.Permission.Trim(),
+                    request.Amount,
+                    request.OccurredAt),
+                request.Proof);
 
             return Ok(new RegisterOverrideResponseDTO
             {
                 ClientOverrideId = request.ClientOverrideId,
-                WasAlreadyRecorded = false
+                WasAlreadyRecorded = wasAlreadyRecorded
             });
+        }
+
+        /// <summary>
+        /// Checks a supervisor's PIN for one action on one sale at the calling till. Only a token issued
+        /// to an enrolled till may ask.
+        /// </summary>
+        [HttpPost]
+        [RequestSizeLimit(MaxOverrideRequestBodySizeInBytes)]
+        [Authorize(Policy = "rbac:" + RbacPermissions.Pdv.Operate)]
+        [ProducesResponseType(typeof(ApproveOverrideResponseDTO), 200)]
+        [ProducesResponseType(400)]
+        [ProducesResponseType(401)]
+        [ProducesResponseType(403)]
+        [ProducesResponseType(503)]
+        public async Task<IActionResult> ApproveOverride([FromBody] ApproveOverrideRequestDTO request)
+        {
+            if (!ModelState.IsValid || request == null || request.ApprovalId == Guid.Empty || string.IsNullOrWhiteSpace(request.Permission))
+                return BadRequest(ControllerResponseSanitizer.InvalidRequestPayloadMessage);
+
+            if (!TryGetEnterpriseId(out var enterpriseId) || TryGetUserId() is not { } operatorUserId)
+                return Unauthorized();
+
+            if (await GetTokenTerminalAsync(enterpriseId) is not { } terminal)
+                return Forbid();
+
+            if (_approvals == null)
+                return StatusCode(StatusCodes.Status503ServiceUnavailable);
+
+            var claim = new PdvApprovalClaim(
+                enterpriseId,
+                request.ApprovalId,
+                terminal,
+                operatorUserId,
+                request.SupervisorUserId,
+                request.ClientSaleId,
+                request.Permission.Trim(),
+                request.Amount,
+                DateTime.UtcNow);
+
+            var (approval, _) = await _approvals.VerifyPinAsync(claim, request.Pin);
+
+            return Ok(new ApproveOverrideResponseDTO
+            {
+                ApprovalId = request.ApprovalId,
+                Approved = PdvApprovalService.Approves(approval, claim)
+            });
+        }
+
+        /// <summary>The enrolled till this token was issued to, or null for any other token.</summary>
+        private async Task<PdvTerminal?> GetTokenTerminalAsync(Guid enterpriseId)
+        {
+            if (PdvTokenScope.TerminalRowId(User) is not { } terminalRowId)
+                return null;
+
+            return (await _terminalRepository.GetAllAsync(
+                1, 1, x => x.Id == terminalRowId && x.EnterpriseId == enterpriseId && !x.IsRevoked)).FirstOrDefault();
+        }
+
+        /// <summary>
+        /// Settles the sale's approval first, so the sale itself only has to look for a verified one.
+        /// </summary>
+        private async Task<PdvSaleSyncResultDTO> SyncOneSaleAsync(
+            PdvSaleSyncRequestDTO sale, Guid enterpriseId, Guid userId, PdvTerminal? terminal, bool mayDiscount)
+        {
+            if (sale.DiscountApproval is { Proof: not null } approval && terminal != null && _approvals != null)
+            {
+                await _approvals.VerifyProofAsync(
+                    new PdvApprovalClaim(
+                        enterpriseId,
+                        approval.ApprovalId,
+                        terminal,
+                        userId,
+                        approval.SupervisorUserId,
+                        sale.ClientSaleId,
+                        RbacPermissions.Pdv.OverrideDiscount,
+                        sale.DiscountAmount,
+                        approval.OccurredAt),
+                    approval.Proof);
+            }
+
+            return await _pdvService.SyncSaleAsync(sale, enterpriseId, userId,
+                new PdvSaleAuthority(terminal?.TerminalId, mayDiscount));
+        }
+
+        private async Task<bool> MayDiscountAsync(Guid userId)
+        {
+            var user = await _userRepository.GetByIdAsync(userId);
+            var permissions = await GetPdvPermissionsAsync([user]);
+            return permissions.GetValueOrDefault(userId, []).Contains(RbacPermissions.Pdv.ApplyDiscount);
         }
 
         /// <summary>
@@ -457,8 +532,7 @@ namespace EvangelionERPV2.Web.Controllers
                     UserName = item.User.UserName,
                     DisplayName = $"{item.User.FirstName} {item.User.LastName}".Trim(),
                     Permissions = item.Permissions,
-
-                    PinVerifier = IsSupervisorTier(item.Permissions) ? item.User.PdvPinVerifier : null
+                    CanApprove = item.User.PdvPinVerifier != null && IsSupervisorTier(item.Permissions)
                 })
                 .ToList();
 
@@ -473,7 +547,9 @@ namespace EvangelionERPV2.Web.Controllers
             var failedOverrides = (await _overrideAuditRepository.GetAllAsync(
                     1,
                     MaxFailedOverridesInSyncState,
-                    x => x.EnterpriseId == enterpriseId && !x.Succeeded && x.OccurredAt >= since))
+                    x => x.EnterpriseId == enterpriseId
+                        && x.Outcome == (int)EnumPdvApprovalOutcome.PinRefused
+                        && x.OccurredAt >= since))
                 .Select(audit => new PdvFailedOverrideDTO
                 {
                     SupervisorUserId = audit.SupervisorUserId,
@@ -493,7 +569,9 @@ namespace EvangelionERPV2.Web.Controllers
                 FailedOverrides = failedOverrides,
                 PixEnabled = enterprise?.PixPaymentsEnabled == true
                              && !string.IsNullOrWhiteSpace(enterprise.StripeConnectedAccountId),
-                NFCeEnabled = fiscal.Enabled && fiscal.NFCeEnabled
+                NFCeEnabled = fiscal.Enabled && fiscal.NFCeEnabled,
+                CashierDiscountLimitPercent = enterprise?.PdvCashierDiscountLimitPercent ?? 0m,
+                ApprovalPublicKey = _approvals?.PublicKey
             });
         }
 
@@ -640,7 +718,9 @@ namespace EvangelionERPV2.Web.Controllers
             if (userId == null)
                 return Unauthorized();
 
-            return Ok(await _pdvService.SyncSaleAsync(request, enterpriseId, userId.Value));
+            var result = await SyncOneSaleAsync(
+                request, enterpriseId, userId.Value, await GetTokenTerminalAsync(enterpriseId), await MayDiscountAsync(userId.Value));
+            return result.RejectCode == null ? Ok(result) : Conflict(result);
         }
 
         /// <summary>
@@ -671,12 +751,14 @@ namespace EvangelionERPV2.Web.Controllers
                 return BadRequest(ControllerResponseSanitizer.InvalidRequestPayloadMessage);
 
             var results = new List<PdvSaleSyncResultDTO>(sales.Count);
+            var terminal = await GetTokenTerminalAsync(enterpriseId);
+            var mayDiscount = await MayDiscountAsync(userId.Value);
 
             foreach (var sale in sales)
             {
                 try
                 {
-                    results.Add(await _pdvService.SyncSaleAsync(sale, enterpriseId, userId.Value));
+                    results.Add(await SyncOneSaleAsync(sale, enterpriseId, userId.Value, terminal, mayDiscount));
                 }
                 catch (Exception ex)
                 {
@@ -771,6 +853,22 @@ namespace EvangelionERPV2.Web.Controllers
                 return Unauthorized();
 
             return Ok(await _pdvService.GetOverrideAuditAsync(enterpriseId, since, onlyRefused, take));
+        }
+
+        /// <summary>
+        /// Offline sales accepted with a discount above the cashier limit and no verified approval.
+        /// </summary>
+        [HttpGet]
+        [Authorize(Policy = "rbac:" + RbacPermissions.Pdv.ReadReports)]
+        [ProducesResponseType(typeof(IEnumerable<PdvSaleReviewDTO>), 200)]
+        [ProducesResponseType(401)]
+        [ProducesResponseType(403)]
+        public async Task<IActionResult> GetSalesNeedingReview([FromQuery] DateTime? since, [FromQuery] int take = 50)
+        {
+            if (!TryGetEnterpriseId(out var enterpriseId))
+                return Unauthorized();
+
+            return Ok(await _pdvService.GetSalesNeedingReviewAsync(enterpriseId, since, take));
         }
 
         /// <summary>

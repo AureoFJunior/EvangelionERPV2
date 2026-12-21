@@ -138,6 +138,7 @@ namespace EvangelionERPV2.Web.Security.Iam
             ["enterprise.update"] = "Editar empresa",
             ["enterprise.delete"] = "Excluir empresa",
             ["enterprise.manage"] = "Administrar empresa",
+            ["enterprise.till-discount.update"] = "Definir limite de desconto do caixa",
             ["nfe.read"] = "Ver notas fiscais",
             ["nfe.issue"] = "Emitir NF-e",
             ["nfe.cancel"] = "Cancelar NF-e",

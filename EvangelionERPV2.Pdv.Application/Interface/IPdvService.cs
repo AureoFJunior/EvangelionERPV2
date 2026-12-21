@@ -4,6 +4,14 @@ using EvangelionERPV2.Shared.Enums;
 
 namespace EvangelionERPV2.PdvModule.Application.Interface
 {
+    /// <param name="TerminalId">The enrolled till the token was issued to. Null for any other token.</param>
+    /// <param name="MayDiscount">Whether the operator may give a discount within the shop's limit.</param>
+    public sealed record PdvSaleAuthority(string? TerminalId, bool MayDiscount)
+    {
+        /// <summary>The approval a discount above the limit needs. Same value as <c>RbacPermissions.Pdv.OverrideDiscount</c>.</summary>
+        public const string OverrideDiscountPermission = "pdv.discount.override";
+    }
+
     /// <summary>
     /// Everything a till asks of the ERP.
     /// </summary>
@@ -22,7 +30,12 @@ namespace EvangelionERPV2.PdvModule.Application.Interface
         /// Turns a till sale into an <see cref="Order"/>. Safe to call more than once with the same
         /// <see cref="PdvSaleSyncRequestDTO.ClientSaleId"/>.
         /// </summary>
-        Task<PdvSaleSyncResultDTO> SyncSaleAsync(PdvSaleSyncRequestDTO request, Guid enterpriseId, Guid userId);
+        /// <param name="authority">What the caller's token proves. Without it no discount is within limits and no approval counts.</param>
+        Task<PdvSaleSyncResultDTO> SyncSaleAsync(
+            PdvSaleSyncRequestDTO request, Guid enterpriseId, Guid userId, PdvSaleAuthority? authority = null);
+
+        /// <summary>Offline sales accepted with a discount above the limit and no verified approval, newest first.</summary>
+        Task<IReadOnlyList<PdvSaleReviewDTO>> GetSalesNeedingReviewAsync(Guid enterpriseId, DateTime? since, int take);
 
         Task<CashSessionSummaryDTO> GetSessionSummaryAsync(Guid clientSessionId, Guid enterpriseId, bool includeExpectedCash);
 

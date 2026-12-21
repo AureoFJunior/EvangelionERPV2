@@ -64,6 +64,7 @@ services:
       Storefront__Checkout__StripeTest__WebhookSecretName: ${EVA_STOREFRONT_CHECKOUT_STRIPE_TEST_WEBHOOK_SECRET_NAME:-}
       Storefront__Checkout__StripeTest__SiteUrl: ${EVA_STOREFRONT_CHECKOUT_STRIPE_TEST_SITE_URL:-}
       Storefront__Checkout__StripeTest__Currency: brl
+      Pdv__ApprovalPrivateKey: ${EVA_PDV_APPROVAL_PRIVATE_KEY:-}
       Stripe__SaasBilling__Enabled: ${EVA_SAAS_STRIPE_BILLING_ENABLED:-false}
       Stripe__SaasBilling__SecretKeyName: ${EVA_SAAS_STRIPE_SECRET_KEY_NAME:-}
       Stripe__SaasBilling__WebhookSecretName: ${EVA_SAAS_STRIPE_WEBHOOK_SECRET_NAME:-}

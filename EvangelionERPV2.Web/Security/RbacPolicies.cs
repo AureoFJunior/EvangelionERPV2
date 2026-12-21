@@ -56,6 +56,7 @@ namespace EvangelionERPV2.Web.Security
             Enterprise.Update,
             Enterprise.Delete,
             Enterprise.Manage,
+            Enterprise.SetTillDiscountLimit,
 
             NFe.Read,
             NFe.Issue,
@@ -303,6 +304,7 @@ namespace EvangelionERPV2.Web.Security
             public const string Update = "rbac:enterprise.update";
             public const string Delete = "rbac:enterprise.delete";
             public const string Manage = "rbac:enterprise.manage";
+            public const string SetTillDiscountLimit = "rbac:enterprise.till-discount.update";
         }
 
         public static class NFe

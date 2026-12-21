@@ -14,5 +14,7 @@ namespace EvangelionERPV2.Shared.DTOs
 
         /// <summary>The last day the books are closed through; null when nothing is closed.</summary>
         public DateTime? ClosedThroughUtc { get; set; }
+
+        public decimal PdvCashierDiscountLimitPercent { get; set; }
     }
 }

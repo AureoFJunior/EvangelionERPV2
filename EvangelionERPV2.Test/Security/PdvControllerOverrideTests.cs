@@ -2,6 +2,7 @@ using EvangelionERPV2.NFeModule.Application.Interface;
 using EvangelionERPV2.PdvModule.Application.Interface;
 using EvangelionERPV2.Shared.DTOs;
 using EvangelionERPV2.Shared.Entities;
+using EvangelionERPV2.Shared.Enums;
 using EvangelionERPV2.Shared.Repositories;
 using EvangelionERPV2.UserModule.Application.Token;
 using EvangelionERPV2.Web.Controllers;
@@ -34,17 +35,18 @@ namespace EvangelionERPV2.Test.Security
         }
 
         [Fact]
-        public async Task RegisterOverride_RecordsARefusedAttempt()
+        public async Task RegisterOverride_WithoutAProof_IsStoredAsUnverified()
         {
             var controller = CreateController();
 
-            var response = await controller.RegisterOverride(Request(succeeded: false));
+            var response = await controller.RegisterOverride(Request());
 
             var dto = Assert.IsType<RegisterOverrideResponseDTO>(Assert.IsType<OkObjectResult>(response).Value);
             Assert.False(dto.WasAlreadyRecorded);
 
             var audit = Assert.Single(_stored);
             Assert.False(audit.Succeeded);
+            Assert.Equal((int)EnumPdvApprovalOutcome.Unverified, audit.Outcome);
             Assert.Equal(_enterpriseId, audit.EnterpriseId);
 
             Assert.Equal(_operatorUserId, audit.OperatorUserId);
@@ -54,7 +56,7 @@ namespace EvangelionERPV2.Test.Security
         public async Task RegisterOverride_IsIdempotentOnClientOverrideId()
         {
             var controller = CreateController();
-            var request = Request(succeeded: false);
+            var request = Request();
 
             await controller.RegisterOverride(request);
             var response = await controller.RegisterOverride(request);
@@ -70,7 +72,7 @@ namespace EvangelionERPV2.Test.Security
         {
             var controller = CreateController();
 
-            var request = Request(succeeded: true);
+            var request = Request();
             request.ClientOverrideId = Guid.Empty;
 
             Assert.IsType<BadRequestObjectResult>(await controller.RegisterOverride(request));
@@ -82,18 +84,33 @@ namespace EvangelionERPV2.Test.Security
         {
             var controller = CreateController(claims: []);
 
-            Assert.IsType<UnauthorizedResult>(await controller.RegisterOverride(Request(succeeded: true)));
+            Assert.IsType<UnauthorizedResult>(await controller.RegisterOverride(Request()));
             Assert.Empty(_stored);
         }
 
-        private RegisterOverrideRequestDTO Request(bool succeeded) => new()
+        [Fact]
+        public async Task ApproveOverride_IsRefused_ToATokenThatIsNotATills()
+        {
+            var controller = CreateController();
+
+            Assert.IsType<ForbidResult>(await controller.ApproveOverride(new ApproveOverrideRequestDTO
+            {
+                ApprovalId = Guid.NewGuid(),
+                SupervisorUserId = Guid.NewGuid(),
+                ClientSaleId = Guid.NewGuid(),
+                Permission = RbacPermissions.Pdv.VoidItem,
+                Pin = "482913"
+            }));
+            Assert.Empty(_stored);
+        }
+
+        private RegisterOverrideRequestDTO Request() => new()
         {
             ClientOverrideId = Guid.NewGuid(),
             SupervisorUserId = Guid.NewGuid(),
             TerminalId = "CAIXA-01",
             ClientSaleId = Guid.NewGuid(),
             Permission = RbacPermissions.Pdv.VoidItem,
-            Succeeded = succeeded,
             OccurredAt = DateTime.UtcNow
         };
 
@@ -125,7 +142,13 @@ namespace EvangelionERPV2.Test.Security
                 new Mock<INFeService<NFeDocument>>().Object,
                 FiscalSettings(),
                 new PasswordLoginService(userRepository),
-                new TokenService(new Mock<IRepository<RefreshToken>>(MockBehavior.Strict).Object, configuration))
+                new TokenService(new Mock<IRepository<RefreshToken>>(MockBehavior.Strict).Object, configuration),
+                approvals: new PdvApprovalService(
+                    overrideAuditRepository.Object,
+                    userRepository,
+                    ControllerPolicyTestHelper.RolePermissionEvaluator(),
+                    new InMemoryAttemptLimiter(),
+                    PdvApprovalServiceTests.ApprovalKey(null)))
             {
                 ControllerContext = new ControllerContext
                 {

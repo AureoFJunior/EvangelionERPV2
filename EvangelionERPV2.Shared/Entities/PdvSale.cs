@@ -11,6 +11,7 @@ namespace EvangelionERPV2.Shared.Entities
     /// that makes re-sending it safe.
     /// </summary>
     [Index(nameof(EnterpriseId), nameof(ClientSaleId), IsUnique = true)]
+    [Index(nameof(EnterpriseId), nameof(DiscountApprovalId), IsUnique = true)]
     [Index(nameof(CashSessionId))]
     [Table("PdvSale")]
     public class PdvSale : BaseEntity
@@ -66,6 +67,15 @@ namespace EvangelionERPV2.Shared.Entities
         /// <summary>Why it was refused, when it was. Surfaced to the operator, so it is a sentence not a code.</summary>
         [MaxLength(400)]
         public string? RejectReason { get; set; }
+
+        /// <summary>The verified approval this sale's discount used. Null when none was needed, or none was verified.</summary>
+        public Guid? DiscountApprovalId { get; set; }
+
+        /// <summary>Rung offline with a discount above the cashier limit and no verified approval.</summary>
+        public bool NeedsReview { get; set; }
+
+        /// <summary>JSON list of <see cref="DTOs.PdvReviewLineDTO"/>, kept only for a sale that needs review.</summary>
+        public string? ReviewLines { get; set; }
 
         [JsonIgnore]
         public virtual ICollection<PdvSalePayment>? Payments { get; set; }

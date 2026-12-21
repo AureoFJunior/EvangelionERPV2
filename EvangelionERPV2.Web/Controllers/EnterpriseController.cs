@@ -348,6 +348,35 @@ namespace EvangelionERPV2.Web.Controllers
         }
 
         /// <summary>
+        /// Sets the largest discount a cashier of the caller's own shop may give without a supervisor.
+        /// </summary>
+        [Authorize(Policy = "rbac:" + RbacPermissions.Enterprise.SetTillDiscountLimit)]
+        [HttpPut]
+        [RequestSizeLimit(MaxEnterpriseWriteRequestBodySizeInBytes)]
+        [ProducesResponseType(typeof(EnterpriseDTO), StatusCodes.Status200OK)]
+        [ProducesResponseType(StatusCodes.Status400BadRequest)]
+        [ProducesResponseType(StatusCodes.Status204NoContent)]
+        [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+        [ProducesResponseType(StatusCodes.Status403Forbidden)]
+        public async Task<IActionResult> SetPdvDiscountLimit([FromBody] SetPdvDiscountLimitRequestDTO request)
+        {
+            if (!ModelState.IsValid || request == null || request.Percent is < 0 or > 100)
+                return BadRequest(ControllerResponseSanitizer.InvalidRequestPayloadMessage);
+
+            if (!TryGetEnterpriseId(out var enterpriseId))
+                return Unauthorized();
+
+            var enterprise = await _repository.GetByIdAsync(enterpriseId);
+            if (enterprise == null || enterprise.IsActive != true)
+                return NoContent();
+
+            enterprise.PdvCashierDiscountLimitPercent = request.Percent;
+
+            var updated = _enterpriseService.Update(enterprise);
+            return updated == null ? NoContent() : Ok(_mapper.Map<EnterpriseDTO>(updated));
+        }
+
+        /// <summary>
         /// Delete an enterprise (soft delete)
         /// </summary>
         /// <param name="id">Enterprise's Id</param>
