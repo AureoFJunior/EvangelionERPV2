@@ -564,7 +564,8 @@ namespace EvangelionERPV2.PdvModule.Application.Services
             var session = await RequireSessionAsync(request.ClientSessionId, enterpriseId);
 
             var discount = await CheckDiscountAsync(request, items, enterpriseId, authority);
-            if (!discount.IsAllowed && !request.SoldOffline)
+            var isOffline = request.SoldOffline && authority?.TerminalId != null;
+            if (!discount.IsAllowed && !isOffline)
                 return null;
 
             var sale = new PdvSale

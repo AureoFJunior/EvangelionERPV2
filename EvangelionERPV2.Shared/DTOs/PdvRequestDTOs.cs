@@ -104,7 +104,7 @@ namespace EvangelionERPV2.Shared.DTOs
         public decimal DiscountAmount { get; set; }
         public decimal SurchargeAmount { get; set; }
 
-        /// <summary>True when the till had no connection while the sale was rung.</summary>
+        /// <summary>True when the till had no connection while the sale was rung. Only an enrolled till's token may claim it.</summary>
         public bool SoldOffline { get; set; }
 
         /// <summary>The supervisor approval for a discount above the cashier limit.</summary>

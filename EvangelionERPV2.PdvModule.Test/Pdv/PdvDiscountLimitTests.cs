@@ -154,6 +154,19 @@ namespace EvangelionERPV2.PdvModule.Test
         }
 
         [Fact]
+        public async Task OnlyAnEnrolledTill_MaySayASaleWasOffline()
+        {
+            await SeedAsync(0);
+            var sale = Sale(80m, 20m);
+            sale.SoldOffline = true;
+
+            var result = await _service.SyncSaleAsync(sale, _enterpriseId, _userId, Cashier with { TerminalId = null });
+
+            Assert.Equal(PdvSaleSyncResultDTO.DiscountApprovalRequired, result.RejectCode);
+            Assert.Equal(0, await _context.PdvSale.CountAsync());
+        }
+
+        [Fact]
         public async Task ACallerWhoMayNotDiscount_HasNoLimitToUse()
         {
             await SeedAsync(50);
