@@ -133,7 +133,7 @@ try
 
     app.UseRouting();
 
-    app.UseIpRateLimiting();
+    app.UseMiddleware<EndpointIpRateLimitMiddleware>();
 
     app.UseRequestTimeouts();
     app.UseRateLimiter();
