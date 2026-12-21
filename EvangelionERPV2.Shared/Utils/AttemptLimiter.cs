@@ -45,9 +45,19 @@ namespace EvangelionERPV2.Shared.Utils
 
         private async Task<TResult> RunAsync<TResult>(Func<IDatabase, Task<TResult>> command)
         {
+            IDatabase database;
             try
             {
-                return await command(_connection.Value.GetDatabase());
+                database = _connection.Value.GetDatabase();
+            }
+            catch (Exception ex)
+            {
+                throw new AttemptLimiterUnavailableException(ex);
+            }
+
+            try
+            {
+                return await command(database);
             }
             catch (Exception ex) when (ex is RedisException or TimeoutException)
             {

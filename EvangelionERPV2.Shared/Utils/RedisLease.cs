@@ -42,6 +42,7 @@ namespace EvangelionERPV2.Shared.Utils
             _connection = Connect(kmsProvider, configuration);
         }
 
+        /// <summary>A failed first use is tried again on the next one, not remembered.</summary>
         internal static Lazy<IConnectionMultiplexer> Connect(AWSKMSKeyProvider kmsProvider, IConfiguration configuration) =>
             new(() =>
             {
@@ -50,7 +51,7 @@ namespace EvangelionERPV2.Shared.Utils
 
                 options.AbortOnConnectFail = false;
                 return ConnectionMultiplexer.Connect(options);
-            });
+            }, LazyThreadSafetyMode.PublicationOnly);
 
         public async Task<string?> TryAcquireAsync(string key, TimeSpan timeToLive)
         {
