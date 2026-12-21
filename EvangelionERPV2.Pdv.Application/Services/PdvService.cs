@@ -643,7 +643,7 @@ namespace EvangelionERPV2.PdvModule.Application.Services
                     .FirstOrDefaultAsync()
                 : 0m;
 
-            var gross = lines.Sum(line => Math.Max(line.CatalogPrice, line.ChargedPrice) * line.Quantity);
+            var gross = lines.Sum(line => RoundMoney(Math.Max(line.CatalogPrice, line.ChargedPrice) * line.Quantity));
             if (discount <= RoundMoney(gross * limitPercent / 100m))
                 return new DiscountCheck(true, null, lines);
 
@@ -663,8 +663,9 @@ namespace EvangelionERPV2.PdvModule.Application.Services
             return new DiscountCheck(isCovered, isCovered ? claimedApproval.ApprovalId : null, lines);
         }
 
+        /// <summary>Each line rounds to the cent before the sum, as the till rounds it.</summary>
         private static decimal CatalogDifference(IEnumerable<PdvReviewLineDTO> lines) =>
-            RoundMoney(lines.Sum(line => Math.Max(0m, line.CatalogPrice - line.ChargedPrice) * line.Quantity));
+            lines.Sum(line => Math.Max(0m, RoundMoney(line.CatalogPrice * line.Quantity) - RoundMoney(line.ChargedPrice * line.Quantity)));
 
         private static decimal RoundMoney(decimal value) => decimal.Round(value, 2, MidpointRounding.AwayFromZero);
 

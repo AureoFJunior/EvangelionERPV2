@@ -167,6 +167,36 @@ namespace EvangelionERPV2.PdvModule.Test
         }
 
         [Fact]
+        public async Task ADiscountSpreadOverWeighedLines_IsCoveredByItsOwnApproval()
+        {
+            await SeedAsync(0);
+            (decimal Quantity, decimal Price)[] lines = [(1.263m, 27.85m), (2.145m, 51.13m), (1.711m, 44.39m)];
+            var totals = lines.Select(line => Cents(line.Quantity * line.Price)).ToArray();
+            var shares = totals.Select(total => Cents(2m * (total / totals.Sum()))).ToArray();
+            shares[Array.IndexOf(totals, totals.Max())] += 2m - shares.Sum();
+
+            var sale = Sale(0m, 2m);
+            var items = new List<PdvSaleItemRequestDTO>();
+            for (var i = 0; i < lines.Length; i++)
+            {
+                items.Add(new PdvSaleItemRequestDTO
+                {
+                    ProductId = await AddProductAsync(lines[i].Price),
+                    Quantity = lines[i].Quantity,
+                    Value = (totals[i] - shares[i]) / lines[i].Quantity
+                });
+            }
+
+            sale.Items = items;
+            sale.Payments = [new PdvSalePaymentRequestDTO { Method = (int)EnumPaymentMethod.Cash, Amount = totals.Sum() - 2m }];
+            await ApproveAsync(sale);
+
+            Assert.Equal((int)EnumPdvSaleStatus.Synced, (await SyncAsync(sale)).Status);
+
+            static decimal Cents(decimal value) => decimal.Round(value, 2, MidpointRounding.AwayFromZero);
+        }
+
+        [Fact]
         public async Task ACallerWhoMayNotDiscount_HasNoLimitToUse()
         {
             await SeedAsync(50);
