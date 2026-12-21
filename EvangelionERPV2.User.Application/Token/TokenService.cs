@@ -49,6 +49,7 @@ namespace EvangelionERPV2.UserModule.Application.Token
                 new Claim(ClaimTypes.Sid, userId),
                 new Claim("uid", userId),
                 new Claim(ClaimTypes.GroupSid, user?.EnterpriseId?.ToString() ?? string.Empty),
+                new Claim(MachineClaims.TokenVersion, user!.TokenVersion.ToString()),
                 new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N"))
             };
 

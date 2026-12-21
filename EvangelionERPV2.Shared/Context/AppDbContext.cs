@@ -132,6 +132,10 @@ namespace EvangelionERPV2.Shared.Context
                 .Property(enterprise => enterprise.CurrentBalance)
                 .HasDefaultValue(0m);
 
+            modelBuilder.Entity<User>()
+                .Property(user => user.TokenVersion)
+                .Metadata.SetAfterSaveBehavior(Microsoft.EntityFrameworkCore.Metadata.PropertySaveBehavior.Ignore);
+
             modelBuilder.Entity<Bill>()
                 .ToTable("Boleto");
 

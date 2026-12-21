@@ -2,6 +2,7 @@ using System.Security.Claims;
 using EvangelionERPV2.Shared.Entities;
 using EvangelionERPV2.Shared.Exceptions;
 using EvangelionERPV2.Shared.Repositories;
+using EvangelionERPV2.Shared.Security;
 using Microsoft.AspNetCore.Authorization;
 
 namespace EvangelionERPV2.Web.Security
@@ -51,7 +52,8 @@ namespace EvangelionERPV2.Web.Security
                 return;
             }
 
-            if (user == null || user.IsActive != true || user.EnterpriseId != enterpriseId.Value)
+            if (user == null || user.IsActive != true || user.EnterpriseId != enterpriseId.Value
+                || ResolveTokenVersion(context.User!) != user.TokenVersion)
             {
                 context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                 return;
@@ -90,6 +92,9 @@ namespace EvangelionERPV2.Web.Security
                 return false;
             }
         }
+
+        private static int ResolveTokenVersion(ClaimsPrincipal user) =>
+            int.TryParse(user.FindFirst(MachineClaims.TokenVersion)?.Value, out var version) ? version : 0;
 
         private static Guid? ResolveUserId(ClaimsPrincipal user)
         {

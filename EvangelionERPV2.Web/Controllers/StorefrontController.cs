@@ -122,6 +122,7 @@ namespace EvangelionERPV2.Web.Controllers
                 new Claim(ClaimTypes.Sid, userId),
                 new Claim("uid", userId),
                 new Claim(ClaimTypes.GroupSid, user.EnterpriseId.ToString()!),
+                new Claim(Shared.Security.MachineClaims.TokenVersion, user.TokenVersion.ToString()),
                 new Claim(StorefrontTokenScope.ClaimType, StorefrontTokenScope.ClaimValue)
             ];
         }

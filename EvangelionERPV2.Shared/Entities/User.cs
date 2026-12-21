@@ -78,6 +78,13 @@ namespace EvangelionERPV2.Shared.Entities
         public bool MustChangePassword { get; set; }
         public int IamVersion { get; set; }
 
+        /// <summary>
+        /// Access tokens carrying an older number are refused. Only ever raised in the database, never
+        /// written by an entity save, so a stale copy of the user cannot bring old tokens back.
+        /// </summary>
+        [JsonIgnore]
+        public int TokenVersion { get; set; }
+
         /// <summary>Encrypted base32 TOTP secret, set only while <see cref="MfaEnabled"/> is true.</summary>
         [MaxLength(256)]
         [JsonIgnore]

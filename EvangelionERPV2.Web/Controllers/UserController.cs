@@ -676,6 +676,7 @@ namespace EvangelionERPV2.Web.Controllers
                 var remainsServiceAccount = wasServiceAccount && (request.IsServiceAccount ?? true);
                 var convertingServiceAccountToHuman = wasServiceAccount && request.IsServiceAccount == false;
                 var previousAccessLevel = user.AccessLevel;
+                var changesPassword = !string.IsNullOrWhiteSpace(request.Password);
                 user.FirstName = request.FirstName.Trim();
                 user.LastName = request.LastName.Trim();
                 user.UserName = request.UserName.Trim();
@@ -705,6 +706,9 @@ namespace EvangelionERPV2.Web.Controllers
 
                 if (updatedUser == null)
                     return NoContent();
+
+                if (changesPassword || requiresPasswordRotation || !request.IsActive || previousAccessLevel != request.AccessLevel)
+                    await _userService.RevokeTokensAsync(updatedUser.Id, includeRefreshTokens: changesPassword);
 
                 return Ok(await ToUserDtoAsync(updatedUser));
             }
@@ -1403,7 +1407,7 @@ namespace EvangelionERPV2.Web.Controllers
             return Ok(await BuildUserDtoAsync(user, token, rotation.RefreshToken));
         }
 
-        /// <summary>Revokes the caller's refresh token so it cannot mint another session.</summary>
+        /// <summary>Revokes the caller's refresh token and every access token issued to them so far.</summary>
         [Authorize(Policy = "rbac:" + RbacPermissions.Users.ReadSelf)]
         [HttpPost]
         [RequestSizeLimit(MaxAnonymousLoginRequestBodySizeInBytes)]
@@ -1417,6 +1421,8 @@ namespace EvangelionERPV2.Web.Controllers
 
             if (!string.IsNullOrWhiteSpace(request?.RefreshToken) && request.RefreshToken.Length <= MaxRefreshTokenLength)
                 await _tokenService.RevokeRefreshTokenAsync(userId.Value, request.RefreshToken);
+
+            await _userService.RevokeTokensAsync(userId.Value, includeRefreshTokens: false);
 
             return NoContent();
         }
@@ -1690,6 +1696,7 @@ namespace EvangelionERPV2.Web.Controllers
                 else
                 {
                     user = _userService.Delete(id);
+                    await _userService.RevokeTokensAsync(id, includeRefreshTokens: true);
                 }
                 if (user == null || user.EnterpriseId != enterpriseId)
                     return NoContent();

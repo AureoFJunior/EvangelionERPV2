@@ -286,6 +286,7 @@ namespace EvangelionERPV2.Web.Controllers
                 new Claim(ClaimTypes.Sid, userId),
                 new Claim("uid", userId),
                 new Claim(ClaimTypes.GroupSid, terminal.EnterpriseId.ToString()),
+                new Claim(MachineClaims.TokenVersion, user.TokenVersion.ToString()),
                 new Claim(PdvTokenScope.ClaimType, PdvTokenScope.ClaimValue),
                 new Claim(PdvTokenScope.TerminalClaimType, terminal.Id.ToString())
             ];

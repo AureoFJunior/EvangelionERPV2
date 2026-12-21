@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using EvangelionERPV2.Shared.Entities;
 using EvangelionERPV2.Shared.Repositories;
+using EvangelionERPV2.Shared.Security;
 using EvangelionERPV2.Web.Security;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -10,6 +11,33 @@ namespace EvangelionERPV2.Test.Security
 {
     public class ActiveTenantEnforcementMiddlewareTests
     {
+        [Theory]
+        [InlineData(null, 0, true)]
+        [InlineData(null, 1, false)]
+        [InlineData("1", 1, true)]
+        [InlineData("1", 2, false)]
+        [InlineData("not-a-number", 1, false)]
+        public async Task InvokeAsync_AcceptsOnlyTheCurrentTokenVersion(string? claimed, int current, bool isAccepted)
+        {
+            var userId = Guid.NewGuid();
+            var enterpriseId = Guid.NewGuid();
+            var context = BuildAuthenticatedContext(userId, enterpriseId);
+            if (claimed != null)
+                ((ClaimsIdentity)context.User.Identity!).AddClaim(new Claim(MachineClaims.TokenVersion, claimed));
+
+            var users = new Mock<IRepository<User>>();
+            users.Setup(x => x.GetByIdAsync(userId))
+                .ReturnsAsync(new User { Id = userId, EnterpriseId = enterpriseId, IsActive = true, TokenVersion = current });
+            var enterprises = new Mock<IRepository<Enterprise>>();
+            enterprises.Setup(x => x.GetByIdAsync(enterpriseId)).ReturnsAsync(new Enterprise { Id = enterpriseId, IsActive = true });
+
+            var nextCalled = false;
+            await new ActiveTenantEnforcementMiddleware(_ => { nextCalled = true; return Task.CompletedTask; })
+                .InvokeAsync(context, users.Object, enterprises.Object);
+
+            Assert.Equal(isAccepted, nextCalled);
+        }
+
         [Theory]
         [InlineData(true, false, true)]
         [InlineData(true, true, false)]

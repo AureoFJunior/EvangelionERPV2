@@ -26,6 +26,7 @@ namespace EvangelionERPV2.Test.Security
     {
         private readonly List<RefreshToken> _tokens = new();
         private readonly User _user;
+        private readonly Mock<IUserService<User>> _userService = new();
         private readonly Enterprise _enterprise;
         private readonly UserController _controller;
 
@@ -53,7 +54,7 @@ namespace EvangelionERPV2.Test.Security
             var kmsProvider = new AWSKMSKeyProvider(new Mock<IAmazonSecretsManager>().Object, configuration);
             var caller = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.Sid, _user.Id.ToString()) }, "test"));
             _controller = new UserController(
-                new Mock<IUserService<User>>().Object,
+                _userService.Object,
                 users.Object,
                 new Mock<IMapper>().Object,
                 configuration,
@@ -160,6 +161,7 @@ namespace EvangelionERPV2.Test.Security
 
             Assert.DoesNotContain(_tokens, t => t.IsActive == true && t.RevokedAt == null);
             Assert.IsType<UnauthorizedResult>(await Refresh("phone-token"));
+            _userService.Verify(x => x.RevokeTokensAsync(_user.Id, false), Times.Once);
         }
 
         [Fact]
