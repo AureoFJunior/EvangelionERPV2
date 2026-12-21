@@ -46,8 +46,6 @@ services:
     build:
       context: .
       dockerfile: EvangelionERPV2.Web/Dockerfile
-      args:
-        APP_UID: "0"
     container_name: evangelionerpv2_e2e_api
     environment:
       ASPNETCORE_URLS: http://+:8080

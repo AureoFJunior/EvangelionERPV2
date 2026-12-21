@@ -2,7 +2,7 @@
 
 # This stage is used when running from VS in fast mode (Default for Debug configuration)
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
-ARG APP_UID=0
+ARG APP_UID=1654
 # libfontconfig1: BoletoNetCore renders the bill barcode through SkiaSharp, whose native
 # libSkiaSharp.so links against libfontconfig — without it bill generation dies with
 # DllNotFoundException.
