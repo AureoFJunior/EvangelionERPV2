@@ -6,10 +6,12 @@ services:
     container_name: evangelionerpv2_sqlserver
     environment:
       ACCEPT_EULA: "Y"
-      MSSQL_SA_PASSWORD: ${SQLSERVER_SA_PASSWORD:-EvangelionERP_Local!2026}
+      # Empty stops SQL Server at first start. Not `:?`, which would also stop every compose command on
+      # hosts that never run this container.
+      MSSQL_SA_PASSWORD: ${SQLSERVER_SA_PASSWORD:-}
       MSSQL_PID: ${SQLSERVER_EDITION:-Developer}
     ports:
-      - "${SQLSERVER_HOST_PORT:-14333}:1433"
+      - "127.0.0.1:${SQLSERVER_HOST_PORT:-14333}:1433"
     volumes:
       - sqlserver_data:/var/opt/mssql
     healthcheck:
@@ -106,7 +108,7 @@ services:
     mem_limit: ${WEB_MEM_LIMIT:-2g}
     memswap_limit: ${WEB_MEM_LIMIT:-2g}
     ports:
-      - "${WEB_HOST_PORT:-5000}:8080"
+      - "127.0.0.1:${WEB_HOST_PORT:-5000}:8080"
     volumes:
       - type: bind
         source: ${AWS_CREDENTIALS_DIR:-./.docker/aws}
@@ -145,7 +147,7 @@ services:
       # 2026-09-14: 1.8 s to load medium, on every question that followed a quiet spell.
       WHISPER__TTL: ${EVA_AI_SPEECH_TTL:--1}
     ports:
-      - "${WHISPER_HOST_PORT:-9000}:8000"
+      - "127.0.0.1:${WHISPER_HOST_PORT:-9000}:8000"
     # Without this a crash loop reads as "running": the process dies, the restart policy brings it
     # back, and the only symptom is a transcription that takes a very long time. Unhealthy says it
     # out loud in `docker ps`.
@@ -178,7 +180,7 @@ services:
     environment:
       TTS_HOME: /app/voices
     ports:
-      - "${PIPER_HOST_PORT:-9100}:8000"
+      - "127.0.0.1:${PIPER_HOST_PORT:-9100}:8000"
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/v1/models', timeout=5)"]
       interval: 30s
@@ -199,7 +201,7 @@ services:
     image: nginx:latest
     container_name: evangelionerpv2_nginx
     ports:
-      - "${NGINX_HOST_PORT:-8082}:8082"
+      - "127.0.0.1:${NGINX_HOST_PORT:-8082}:8082"
     volumes:
       - ./EvangelionERPV2.Web/nginx.conf:/etc/nginx/nginx.conf:ro
     networks:

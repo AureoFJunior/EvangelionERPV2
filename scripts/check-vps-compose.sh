@@ -6,7 +6,9 @@
 #      `ports:` on SQL Server, Redis or RabbitMQ is an internet-facing service.
 #   2. SQL Server runs as Express, the edition that is licensed for production at no cost.
 #   3. Every long-running service restarts on its own after a crash or a reboot.
-#   4. The overlay refuses to start without each of its passwords, instead of falling back to a
+#   4. The development stack publishes on 127.0.0.1 only, the EC2 stack only through Caddy, and
+#      neither carries a default SQL Server password.
+#   5. The overlay refuses to start without each of its passwords, instead of falling back to a
 #      default that is committed to git.
 set -euo pipefail
 
@@ -63,3 +65,32 @@ for secret in SQLSERVER_SA_PASSWORD REDIS_PASSWORD RABBITMQ_PASSWORD; do
   fi
 done
 echo "OK: refuses to start without SQLSERVER_SA_PASSWORD, REDIS_PASSWORD or RABBITMQ_PASSWORD."
+
+# Every profile of the other two stacks, with only the variables they cannot be read without.
+printf '%s=placeholder\n' EVA_AWS_PRODUCT_BUCKET EVA_AWS_USER_BUCKET GRAFANA_ADMIN_PASSWORD > "$WORK/.env.bare"
+other_stack() {
+  local overlay="$1"; shift
+  docker compose --project-directory "$ROOT" --env-file "$WORK/.env.bare" \
+    -f "$ROOT/docker-compose.yml" -f "$ROOT/docker-compose.$overlay.yml" \
+    "$@" config --format json > "$WORK/$overlay.json"
+}
+other_stack observability --profile '*'
+other_stack prod --profile workers --profile voice
+
+python3 - "$WORK/observability.json" "$WORK/prod.json" <<'PY'
+import json, sys
+
+development, production = (json.load(open(path))["services"] for path in sys.argv[1:])
+failures = [f"{name} publishes {port['published']} beyond 127.0.0.1 in development."
+            for name, service in development.items() for port in service.get("ports", [])
+            if port.get("host_ip") != "127.0.0.1"]
+failures += [f"{name} publishes host ports on EC2; only caddy may."
+             for name, service in production.items() if name != "caddy" and service.get("ports")]
+if development["sqlserver"]["environment"].get("MSSQL_SA_PASSWORD"):
+    failures.append("sqlserver has a default SA password.")
+
+if failures:
+    print("\n".join(failures))
+    sys.exit(1)
+print("OK: development ports on 127.0.0.1 only, EC2 ports only on caddy, no default SA password.")
+PY

@@ -293,6 +293,9 @@ That brings up thirteen containers:
 | `redis_exporter` | `exporters` | — | Redis; `REDIS_EXPORTER_ADDR` |
 | `rabbitmq_exporter` | `exporters` | — | RabbitMQ management API; `RABBITMQ_EXPORTER_*` |
 
+Every host port in these files binds to `127.0.0.1`. A container that needs one of these services joins
+`custom_network` and uses the service name; `host.docker.internal` does not reach them on Linux.
+
 The three exporters publish no host port: Prometheus scrapes them over the compose network, and each
 one sits idle rather than failing when its `*_EXPORTER_*` variables are unset. Redis and RabbitMQ
 themselves are not compose services here — they run outside, which is why the exporters need an
@@ -370,7 +373,7 @@ Copy-Item .env.local.example .env.local
 
 2. Adjust `.env.local`:
    - `AWS_CREDENTIALS_DIR` to your local AWS folder (for Windows, usually `C:/Users/<your-user>/.aws`)
-   - `SQLSERVER_SA_PASSWORD` to a strong local password
+   - `SQLSERVER_SA_PASSWORD` to a strong local password; there is no default, and SQL Server does not start without one
    - keep `EVA_WORKER_SELF_API_AUTH`, `EVA_RABBITMQ_*`, `EVA_TOKEN_KEY`, and `EVA_ENCRYPTION_KEY` pointed at the `evangelion/dev/*` AWS Secrets Manager references
 
 3. Start local SQL Server + API (build locally):
