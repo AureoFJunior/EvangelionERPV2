@@ -170,7 +170,7 @@ namespace EvangelionERPV2.Test.Security
                 secrets.Setup(x => x.GetSecretValueAsync(It.IsAny<Amazon.SecretsManager.Model.GetSecretValueRequest>(), It.IsAny<CancellationToken>()))
                     .ReturnsAsync(new Amazon.SecretsManager.Model.GetSecretValueResponse { SecretString = secret });
             var kmsProvider = new AWSKMSKeyProvider(secrets.Object, configuration);
-            var tokenService = new TokenService(new Mock<IRepository<RefreshToken>>(MockBehavior.Strict).Object, configuration);
+            var tokenService = new TokenService(new Mock<IRepository<RefreshToken>>(MockBehavior.Strict).Object, new Mock<IRepository<User>>().Object, configuration);
             var emailService = new Mock<IEmailService<EmailStructure>>(MockBehavior.Strict).Object;
 
             var services = new ServiceCollection();

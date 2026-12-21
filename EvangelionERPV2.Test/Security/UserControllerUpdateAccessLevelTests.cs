@@ -301,7 +301,7 @@ namespace EvangelionERPV2.Test.Security
 
                 var configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();
                 var kmsProvider = new AWSKMSKeyProvider(new Mock<IAmazonSecretsManager>().Object, configuration);
-                var tokenService = new TokenService(new Mock<IRepository<RefreshToken>>().Object, configuration);
+                var tokenService = new TokenService(new Mock<IRepository<RefreshToken>>().Object, new Mock<IRepository<User>>().Object, configuration);
 
                 var services = new ServiceCollection();
                 services.AddSingleton(permissions.Object);

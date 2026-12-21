@@ -357,6 +357,12 @@ namespace EvangelionERPV2.Shared.Repositories
 #pragma warning restore EF1002, S2077
         }
 
+        public virtual Task<int> ExecuteUpdateAsync(
+            Expression<Func<TEntity, bool>> predicate,
+            Action<Microsoft.EntityFrameworkCore.Query.UpdateSettersBuilder<TEntity>> setters,
+            CancellationToken cancellation = default) =>
+            _context.Set<TEntity>().IgnoreQueryFilters().Where(predicate).ExecuteUpdateAsync(setters, cancellation);
+
         public virtual async Task<TEntity> CreateAsync(TEntity entity)
         {
             foreach (var navigationEntry in _context.Entry(entity).Navigations)

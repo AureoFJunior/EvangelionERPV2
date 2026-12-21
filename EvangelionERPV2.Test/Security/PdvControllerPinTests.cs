@@ -170,7 +170,7 @@ namespace EvangelionERPV2.Test.Security
                 new Mock<INFeService<NFeDocument>>().Object,
                 FiscalSettings(),
                 new PasswordLoginService(userRepository.Object, new InMemoryAttemptLimiter()),
-                new TokenService(new Mock<IRepository<RefreshToken>>(MockBehavior.Strict).Object, configuration),
+                new TokenService(new Mock<IRepository<RefreshToken>>(MockBehavior.Strict).Object, new Mock<IRepository<User>>().Object, configuration),
                 ControllerPolicyTestHelper.RolePermissionEvaluator())
             {
                 ControllerContext = new ControllerContext

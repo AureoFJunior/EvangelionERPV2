@@ -345,7 +345,7 @@ namespace EvangelionERPV2.UserModule.Test.User
                 .Build();
 
             var refreshTokenRepository = new Mock<IRepository<RefreshToken>>();
-            var service = new TokenService(refreshTokenRepository.Object, configuration);
+            var service = new TokenService(refreshTokenRepository.Object, new Mock<IRepository<EvangelionERPV2.Shared.Entities.User>>().Object, configuration);
 
             return (service, refreshTokenRepository);
         }

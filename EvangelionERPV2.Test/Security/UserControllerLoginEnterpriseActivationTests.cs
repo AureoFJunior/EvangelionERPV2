@@ -59,7 +59,7 @@ namespace EvangelionERPV2.Test.Security
             var mapper = new Mock<IMapper>(MockBehavior.Strict).Object;
             var configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();
             var kmsProvider = new AWSKMSKeyProvider(new Mock<IAmazonSecretsManager>(MockBehavior.Strict).Object, configuration);
-            var tokenService = new TokenService(new Mock<IRepository<RefreshToken>>(MockBehavior.Strict).Object, configuration);
+            var tokenService = new TokenService(new Mock<IRepository<RefreshToken>>(MockBehavior.Strict).Object, new Mock<IRepository<User>>().Object, configuration);
             var emailService = new Mock<IEmailService<EmailStructure>>(MockBehavior.Strict).Object;
 
             var services = new ServiceCollection();

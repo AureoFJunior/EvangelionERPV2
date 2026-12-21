@@ -39,7 +39,7 @@ namespace EvangelionERPV2.UserModule.Test.User
             var configuration = new ConfigurationBuilder()
                 .AddInMemoryCollection(new Dictionary<string, string?> { ["JwtSettings:RefreshTokenDays"] = "7" })
                 .Build();
-            _service = new TokenService(_repository.Object, configuration);
+            _service = new TokenService(_repository.Object, new Mock<IRepository<EvangelionERPV2.Shared.Entities.User>>().Object, configuration);
         }
 
         private static string Hash(string token) => Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
