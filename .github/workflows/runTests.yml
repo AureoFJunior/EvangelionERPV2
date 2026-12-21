@@ -28,6 +28,10 @@ jobs:
       run: |
         dotnet restore EvangelionERPV2.sln
 
+    - name: Refuse packages with a High or Critical advisory
+      run: |
+        dotnet restore EvangelionERPV2.sln --force -p:NuGetAuditMode=all "-warnaserror:NU1900,NU1903,NU1904"
+
     - name: Build solution (Release)
       run: |
         dotnet build EvangelionERPV2.sln -c Release --no-restore
