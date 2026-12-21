@@ -369,6 +369,7 @@ static void SetupRequestLimits(WebApplicationBuilder builder)
 
     builder.WebHost.ConfigureKestrel(options =>
     {
+        options.AddServerHeader = false;
         options.Limits.MaxRequestBodySize = maxRequestBodySizeBytes;
     });
 
