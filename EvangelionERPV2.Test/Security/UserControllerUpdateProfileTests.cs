@@ -201,7 +201,7 @@ namespace EvangelionERPV2.Test.Security
                 tokenService,
                 emailService,
                 new RecaptchaVerifier(new HttpClient(), configuration, kmsProvider),
-                new PasswordLoginService(userRepository),
+                new PasswordLoginService(userRepository, new InMemoryAttemptLimiter()),
                 null!, null!);
         }
 

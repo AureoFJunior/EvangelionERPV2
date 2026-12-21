@@ -325,7 +325,7 @@ namespace EvangelionERPV2.Test.Security
                     tokenService,
                     new Mock<IEmailService<EmailStructure>>().Object,
                     new RecaptchaVerifier(new HttpClient(), configuration, kmsProvider),
-                    new PasswordLoginService(userRepository.Object),
+                    new PasswordLoginService(userRepository.Object, new InMemoryAttemptLimiter()),
                 null!, null!)
                 {
                     ControllerContext = new ControllerContext { HttpContext = httpContext }

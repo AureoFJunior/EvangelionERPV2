@@ -236,7 +236,7 @@ namespace EvangelionERPV2.UserModule.Test.User
                 tokenService,
                 emailService.Object,
                 new RecaptchaVerifier(new HttpClient(), configuration, kmsProvider),
-                new PasswordLoginService(userRepository.Object),
+                new PasswordLoginService(userRepository.Object, Mock.Of<IAttemptLimiter>()),
                 null!, null!);
 
             controller.ControllerContext = new ControllerContext

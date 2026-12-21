@@ -15,11 +15,40 @@ namespace EvangelionERPV2.Test.Security
     {
         private const string SharedUserName = "caixa01";
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task WithLockout_TheEleventhTryIsRefused_WhetherOrNotTheUserExists(bool exists)
+        {
+            var attempts = new InMemoryAttemptLimiter();
+            var service = new PasswordLoginService(
+                (exists ? BuildUserRepository(BuildUser("correct-horse")) : BuildUserRepository()).Object, attempts);
+
+            for (var i = 0; i < 10; i++)
+                Assert.Equal(PasswordLoginFailure.NotFound, (await service.AuthenticateWithLockoutAsync(SharedUserName, "wrong")).Failure);
+
+            Assert.Equal(PasswordLoginFailure.LockedOut, (await service.AuthenticateWithLockoutAsync(" CAIXA01 ", "correct-horse")).Failure);
+            Assert.Single(attempts.Counts);
+        }
+
+        [Fact]
+        public async Task WithLockout_ASuccessStartsTheCountOver_AndOtherCallersAreNotCounted()
+        {
+            var attempts = new InMemoryAttemptLimiter();
+            var service = new PasswordLoginService(BuildUserRepository(BuildUser("correct-horse")).Object, attempts);
+
+            await service.AuthenticateWithLockoutAsync(SharedUserName, "wrong");
+            Assert.NotNull((await service.AuthenticateWithLockoutAsync(SharedUserName, "correct-horse")).User);
+            await service.AuthenticateAsync(SharedUserName, "wrong");
+
+            Assert.Empty(attempts.Counts);
+        }
+
         [Fact]
         public async Task Authenticate_ReturnsTheUser_WhenExactlyOneCandidateMatches()
         {
             var user = BuildUser("correct-horse");
-            var service = new PasswordLoginService(BuildUserRepository(user).Object);
+            var service = new PasswordLoginService(BuildUserRepository(user).Object, new InMemoryAttemptLimiter());
 
             var result = await service.AuthenticateAsync(SharedUserName, "correct-horse");
 
@@ -32,7 +61,7 @@ namespace EvangelionERPV2.Test.Security
         public async Task Authenticate_IsAmbiguous_WhenTwoTenantsShareUserNameAndPassword()
         {
             var service = new PasswordLoginService(
-                BuildUserRepository(BuildUser("same-password"), BuildUser("same-password")).Object);
+                BuildUserRepository(BuildUser("same-password"), BuildUser("same-password")).Object, new InMemoryAttemptLimiter());
 
             var result = await service.AuthenticateAsync(SharedUserName, "same-password");
 
@@ -44,7 +73,7 @@ namespace EvangelionERPV2.Test.Security
         public async Task Authenticate_PicksTheTenant_WhenOnlyOnePasswordMatches()
         {
             var wanted = BuildUser("hers");
-            var service = new PasswordLoginService(BuildUserRepository(BuildUser("his"), wanted).Object);
+            var service = new PasswordLoginService(BuildUserRepository(BuildUser("his"), wanted).Object, new InMemoryAttemptLimiter());
 
             var result = await service.AuthenticateAsync(SharedUserName, "hers");
 
@@ -55,7 +84,7 @@ namespace EvangelionERPV2.Test.Security
         [Fact]
         public async Task Authenticate_ReturnsNotFound_WhenNoPasswordMatches()
         {
-            var service = new PasswordLoginService(BuildUserRepository(BuildUser("his")).Object);
+            var service = new PasswordLoginService(BuildUserRepository(BuildUser("his")).Object, new InMemoryAttemptLimiter());
 
             var result = await service.AuthenticateAsync(SharedUserName, "neither");
 
@@ -67,7 +96,7 @@ namespace EvangelionERPV2.Test.Security
         public async Task Authenticate_ReturnsNotFound_ForAnEmptyPassword_WithoutTouchingTheRepository()
         {
             var repository = new Mock<IRepository<User>>(MockBehavior.Strict);
-            var service = new PasswordLoginService(repository.Object);
+            var service = new PasswordLoginService(repository.Object, new InMemoryAttemptLimiter());
 
             var result = await service.AuthenticateAsync(SharedUserName, "");
 

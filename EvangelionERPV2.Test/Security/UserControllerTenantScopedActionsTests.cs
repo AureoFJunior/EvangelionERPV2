@@ -60,7 +60,7 @@ namespace EvangelionERPV2.Test.Security
                 tokenService,
                 new Mock<IEmailService<EmailStructure>>().Object,
                 new RecaptchaVerifier(new HttpClient(), configuration, kmsProvider),
-                new PasswordLoginService(_repository.Object),
+                new PasswordLoginService(_repository.Object, new InMemoryAttemptLimiter()),
                 null!, null!);
         }
 

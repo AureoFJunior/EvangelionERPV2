@@ -124,7 +124,12 @@ namespace EvangelionERPV2.Web.Controllers
                 if (string.IsNullOrWhiteSpace(normalizedUserName))
                     return BadRequest("userName and password are required.");
 
-                var login = await _passwordLoginService.AuthenticateAsync(normalizedUserName, request.Password);
+                var login = isSelfApiMachineLogin
+                    ? await _passwordLoginService.AuthenticateAsync(normalizedUserName, request.Password)
+                    : await _passwordLoginService.AuthenticateWithLockoutAsync(normalizedUserName, request.Password);
+
+                if (login.Failure == PasswordLoginFailure.LockedOut)
+                    return StatusCode(StatusCodes.Status429TooManyRequests);
 
                 var user = login.User;
                 var needsRehash = login.NeedsRehash;
@@ -884,7 +889,10 @@ namespace EvangelionERPV2.Web.Controllers
             if (string.Equals(request.NewPassword, request.CurrentPassword, StringComparison.Ordinal))
                 return BadRequest("Choose a password different from the one you were given.");
 
-            var login = await _passwordLoginService.AuthenticateAsync(NormalizeUserName(request.UserName), request.CurrentPassword);
+            var login = await _passwordLoginService.AuthenticateWithLockoutAsync(NormalizeUserName(request.UserName), request.CurrentPassword);
+            if (login.Failure == PasswordLoginFailure.LockedOut)
+                return StatusCode(StatusCodes.Status429TooManyRequests);
+
             var user = login.User;
             if (user == null || !user.MustChangePassword || !await CanIssueTokensToUserAsync(user))
                 return Unauthorized();

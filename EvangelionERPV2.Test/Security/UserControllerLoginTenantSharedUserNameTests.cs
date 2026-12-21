@@ -98,6 +98,34 @@ namespace EvangelionERPV2.Test.Security
             userService.Verify(x => x.Update(It.IsAny<User>()), Times.Never);
         }
 
+        [Theory]
+        [InlineData("PersonPassword1!", true)]
+        [InlineData("WorkerPassword1!", false)]
+        public async Task LogInto_OnALockedUserName_StillAdmitsOnlyTheWorkersOwnCredential(string password, bool isLockedOut)
+        {
+            var user = BuildUser(password);
+            var enterprises = new Mock<IRepository<Enterprise>>();
+            enterprises.Setup(x => x.GetByIdAsync(user.EnterpriseId!.Value))
+                .ReturnsAsync(new Enterprise { Id = user.EnterpriseId!.Value, IsActive = false });
+            var controller = BuildController(new Mock<IUserService<User>>(), BuildUserRepository(user), enterprises,
+                new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+                {
+                    ["SelfAPIAuth"] = "locked-username-test-worker"
+                }).Build(),
+                $"{SharedUserName}|WorkerPassword1!");
+
+            for (var i = 0; i < 10; i++)
+                await controller.LogInto(new LoginRequestDTO { UserName = SharedUserName, Password = "Wrong1!" });
+
+            var result = await controller.LogInto(new LoginRequestDTO { UserName = SharedUserName, Password = password });
+
+            if (isLockedOut)
+                Assert.Equal(StatusCodes.Status429TooManyRequests, Assert.IsType<StatusCodeResult>(result).StatusCode);
+            else
+                Assert.IsType<UnauthorizedResult>(result);
+            enterprises.Verify(x => x.GetByIdAsync(It.IsAny<Guid>()), isLockedOut ? Times.Never : Times.Once);
+        }
+
         private static User BuildUser(string plainPassword)
         {
             return new User
@@ -131,11 +159,17 @@ namespace EvangelionERPV2.Test.Security
         private static UserController BuildController(
             Mock<IUserService<User>> userService,
             Mock<IRepository<User>> userRepository,
-            Mock<IRepository<Enterprise>> enterpriseRepository)
+            Mock<IRepository<Enterprise>> enterpriseRepository,
+            IConfiguration? configuration = null,
+            string? secret = null)
         {
             var mapper = new Mock<IMapper>(MockBehavior.Strict).Object;
-            var configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();
-            var kmsProvider = new AWSKMSKeyProvider(new Mock<IAmazonSecretsManager>(MockBehavior.Strict).Object, configuration);
+            configuration ??= new ConfigurationBuilder().AddInMemoryCollection().Build();
+            var secrets = new Mock<IAmazonSecretsManager>(MockBehavior.Strict);
+            if (secret != null)
+                secrets.Setup(x => x.GetSecretValueAsync(It.IsAny<Amazon.SecretsManager.Model.GetSecretValueRequest>(), It.IsAny<CancellationToken>()))
+                    .ReturnsAsync(new Amazon.SecretsManager.Model.GetSecretValueResponse { SecretString = secret });
+            var kmsProvider = new AWSKMSKeyProvider(secrets.Object, configuration);
             var tokenService = new TokenService(new Mock<IRepository<RefreshToken>>(MockBehavior.Strict).Object, configuration);
             var emailService = new Mock<IEmailService<EmailStructure>>(MockBehavior.Strict).Object;
 
@@ -151,7 +185,7 @@ namespace EvangelionERPV2.Test.Security
                 tokenService,
                 emailService,
                 new RecaptchaVerifier(new HttpClient(), configuration, kmsProvider),
-                new PasswordLoginService(userRepository.Object),
+                new PasswordLoginService(userRepository.Object, new InMemoryAttemptLimiter()),
                 null!, null!)
             {
                 ControllerContext = new ControllerContext

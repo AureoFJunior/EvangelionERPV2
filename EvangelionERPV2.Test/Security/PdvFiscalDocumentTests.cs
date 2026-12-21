@@ -193,7 +193,7 @@ namespace EvangelionERPV2.Test.Security
                 new Mock<IRepository<Enterprise>>().Object,
                 nfe.Object,
                 FiscalSettings(enabled, nfceEnabled),
-                new PasswordLoginService(userRepository.Object),
+                new PasswordLoginService(userRepository.Object, new InMemoryAttemptLimiter()),
                 new TokenService(new Mock<IRepository<RefreshToken>>().Object, configuration));
 
             var identity = new ClaimsIdentity(

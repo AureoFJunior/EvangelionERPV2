@@ -13,7 +13,10 @@ namespace EvangelionERPV2.Web.Security
         /// cannot pick the account. Logging either one in would be a coin toss between two
         /// companies' data.
         /// </summary>
-        Ambiguous
+        Ambiguous,
+
+        /// <summary>Too many recent attempts for this username; the password was not looked at.</summary>
+        LockedOut
     }
 
     public sealed record PasswordLoginResult(
@@ -27,26 +30,42 @@ namespace EvangelionERPV2.Web.Security
     public sealed class PasswordLoginService
     {
         private const int MaxPasswordLoginCandidates = 20;
+        private const int MaxAttempts = 10;
+        private static readonly TimeSpan AttemptWindow = TimeSpan.FromMinutes(15);
 
         private readonly IRepository<Shared.Entities.User> _userRepository;
+        private readonly IAttemptLimiter _attempts;
 
-        public PasswordLoginService(IRepository<Shared.Entities.User> userRepository)
+        public PasswordLoginService(IRepository<Shared.Entities.User> userRepository, IAttemptLimiter attempts)
         {
             _userRepository = userRepository;
+            _attempts = attempts;
         }
 
         public static string NormalizeUserName(string? userName) => (userName ?? string.Empty).Trim();
 
-        public async Task<PasswordLoginResult> AuthenticateAsync(string? userName, string? password)
-        {
-            if (string.IsNullOrWhiteSpace(userName) || string.IsNullOrWhiteSpace(password))
-                return new PasswordLoginResult(null, false, PasswordLoginFailure.NotFound);
+        /// <summary>
+        /// The login a person types on the web: like <see cref="AuthenticateAsync"/>, but a username gets
+        /// <see cref="MaxAttempts"/> tries per window whether or not it exists. Refused while Redis is down.
+        /// </summary>
+        public Task<PasswordLoginResult> AuthenticateWithLockoutAsync(string? userName, string? password) =>
+            AuthenticateAsync(userName, password, countsAttempts: true);
 
+        /// <summary>No lockout: for callers that proved a machine or till credential, or keep their own limit.</summary>
+        public Task<PasswordLoginResult> AuthenticateAsync(string? userName, string? password) =>
+            AuthenticateAsync(userName, password, countsAttempts: false);
+
+        private async Task<PasswordLoginResult> AuthenticateAsync(string? userName, string? password, bool countsAttempts)
+        {
             var normalizedUserName = NormalizeUserName(userName);
-            if (string.IsNullOrWhiteSpace(normalizedUserName))
+            if (normalizedUserName.Length == 0 || string.IsNullOrWhiteSpace(password))
                 return new PasswordLoginResult(null, false, PasswordLoginFailure.NotFound);
 
             var candidates = await GetActivePasswordLoginCandidatesAsync(normalizedUserName);
+
+            var attemptsKey = LockoutKey(candidates.FirstOrDefault()?.UserName ?? normalizedUserName);
+            if (countsAttempts && !await _attempts.TryTakeAsync(attemptsKey, MaxAttempts, AttemptWindow))
+                return new PasswordLoginResult(null, false, PasswordLoginFailure.LockedOut);
 
             Shared.Entities.User? user = null;
             var needsRehash = false;
@@ -72,8 +91,19 @@ namespace EvangelionERPV2.Web.Security
                 return new PasswordLoginResult(null, false,
                     ambiguous ? PasswordLoginFailure.Ambiguous : PasswordLoginFailure.NotFound);
 
+            if (countsAttempts)
+                await _attempts.ClearAsync(attemptsKey);
+
             return new PasswordLoginResult(user, needsRehash, PasswordLoginFailure.None);
         }
+
+        /// <summary>
+        /// Keyed on the stored username when there is one: the database matches spellings that differ
+        /// from it, and they must share its count.
+        /// </summary>
+        private static string LockoutKey(string userName) =>
+            "login:" + FailedAttemptLimiter.StableKey(
+                NormalizeUserName(userName).Normalize(System.Text.NormalizationForm.FormKC).ToLowerInvariant());
 
         private async Task<IReadOnlyList<Shared.Entities.User>> GetActivePasswordLoginCandidatesAsync(string normalizedUserName)
         {

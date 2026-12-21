@@ -108,7 +108,7 @@ namespace EvangelionERPV2.Test.Security
                 new Mock<IRepository<Enterprise>>().Object,
                 new Mock<INFeService<NFeDocument>>().Object,
                 FiscalSettings(),
-                new PasswordLoginService(new Mock<IRepository<User>>(MockBehavior.Strict).Object),
+                new PasswordLoginService(new Mock<IRepository<User>>(MockBehavior.Strict).Object, new InMemoryAttemptLimiter()),
                 new TokenService(new Mock<IRepository<RefreshToken>>(MockBehavior.Strict).Object,
                     new ConfigurationBuilder().AddInMemoryCollection().Build()))
             {
