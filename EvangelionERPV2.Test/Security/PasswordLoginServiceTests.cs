@@ -58,16 +58,16 @@ namespace EvangelionERPV2.Test.Security
         }
 
         [Fact]
-        public async Task WithLockout_ASuccessStartsTheCountOver_AndOtherCallersAreNotCounted()
+        public async Task WithLockout_OnlyFailuresAreCounted_AndOtherCallersAreNot()
         {
             var attempts = new InMemoryAttemptLimiter();
             var service = new PasswordLoginService(BuildUserRepository(BuildUser("correct-horse")).Object, attempts);
 
-            await service.AuthenticateWithLockoutAsync(SharedUserName, "wrong");
-            Assert.NotNull((await service.AuthenticateWithLockoutAsync(SharedUserName, "correct-horse")).User);
+            for (var i = 0; i < 12; i++)
+                Assert.NotNull((await service.AuthenticateWithLockoutAsync(SharedUserName, "correct-horse")).User);
             await service.AuthenticateAsync(SharedUserName, "wrong");
 
-            Assert.Empty(attempts.Counts);
+            Assert.Equal(0, attempts.Counts.Values.Single());
         }
 
         [Fact]

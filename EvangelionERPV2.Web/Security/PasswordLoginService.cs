@@ -97,8 +97,9 @@ namespace EvangelionERPV2.Web.Security
                 return new PasswordLoginResult(null, false,
                     ambiguous ? PasswordLoginFailure.Ambiguous : PasswordLoginFailure.NotFound);
 
+            // Not cleared: companies share usernames, so the failures may be about another account.
             if (countsAttempts)
-                await _attempts.ClearAsync(attemptsKey);
+                await _attempts.RefundAsync(attemptsKey);
 
             return new PasswordLoginResult(user, needsRehash, PasswordLoginFailure.None);
         }

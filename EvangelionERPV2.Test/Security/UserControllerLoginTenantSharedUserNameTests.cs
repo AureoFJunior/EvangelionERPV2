@@ -126,6 +126,27 @@ namespace EvangelionERPV2.Test.Security
             enterprises.Verify(x => x.GetByIdAsync(It.IsAny<Guid>()), isLockedOut ? Times.Never : Times.Once);
         }
 
+        [Fact]
+        public async Task LogInto_ASuccessInAnotherCompany_DoesNotForgetTheFailuresOfTheSharedUserName()
+        {
+            var other = BuildUser("OtherCompany1!");
+            var enterprises = new Mock<IRepository<Enterprise>>();
+            enterprises.Setup(x => x.GetByIdAsync(It.IsAny<Guid>()))
+                .ReturnsAsync((Guid id) => new Enterprise { Id = id, IsActive = false });
+            var controller = BuildController(
+                new Mock<IUserService<User>>(), BuildUserRepository(BuildUser("FirstCompany1!"), other), enterprises);
+            Task<IActionResult> LogIn(string password) =>
+                controller.LogInto(new LoginRequestDTO { UserName = SharedUserName, Password = password });
+
+            for (var i = 0; i < 9; i++)
+                await LogIn("Wrong1!");
+            await LogIn("OtherCompany1!");
+            enterprises.Verify(x => x.GetByIdAsync(other.EnterpriseId!.Value), Times.Once);
+            await LogIn("Wrong1!");
+
+            Assert.Equal(StatusCodes.Status429TooManyRequests, Assert.IsType<StatusCodeResult>(await LogIn("FirstCompany1!")).StatusCode);
+        }
+
         private static User BuildUser(string plainPassword)
         {
             return new User
