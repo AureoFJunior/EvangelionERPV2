@@ -140,7 +140,7 @@ namespace EvangelionERPV2.Web.Security
                 return EnumPdvApprovalOutcome.PinRefused;
 
             await _attempts.RefundAsync(terminalKey);
-            await _attempts.ClearAsync(supervisorKey);
+            await _attempts.RefundAsync(supervisorKey);
             return EnumPdvApprovalOutcome.Approved;
         }
 

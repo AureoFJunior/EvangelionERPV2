@@ -17,8 +17,6 @@ namespace EvangelionERPV2.Shared.Utils
 
         /// <summary>Gives back one attempt that turned out not to be a failure.</summary>
         Task RefundAsync(string key);
-
-        Task ClearAsync(string key);
     }
 
     public sealed class RedisAttemptLimiter : IAttemptLimiter
@@ -44,9 +42,6 @@ namespace EvangelionERPV2.Shared.Utils
 
         public Task RefundAsync(string key) =>
             RunAsync(database => database.ScriptEvaluateAsync(RefundScript, [Prefix + key]));
-
-        public Task ClearAsync(string key) =>
-            RunAsync(database => database.KeyDeleteAsync(Prefix + key));
 
         private async Task<TResult> RunAsync<TResult>(Func<IDatabase, Task<TResult>> command)
         {

@@ -97,6 +97,21 @@ namespace EvangelionERPV2.Test.Security
         }
 
         [Fact]
+        public async Task ACorrectPin_DoesNotForgetTheSupervisorsEarlierFailures()
+        {
+            var otherTill = PdvTerminal.Enroll(_enterpriseId, "CAIXA-02", "credential");
+            for (var i = 0; i < 4; i++)
+                await Service().VerifyPinAsync(Claim(), "000000");
+
+            var (approved, _) = await Service().VerifyPinAsync(Claim() with { Terminal = otherTill }, Pin);
+            await Service().VerifyPinAsync(Claim() with { Terminal = otherTill }, "000000");
+            var (refused, _) = await Service().VerifyPinAsync(Claim() with { Terminal = otherTill }, Pin);
+
+            Assert.True(approved.Succeeded);
+            Assert.Equal((int)EnumPdvApprovalOutcome.Unverified, refused.Outcome);
+        }
+
+        [Fact]
         public async Task AMatchingOfflineProof_IsApproved()
         {
             var claim = Claim();

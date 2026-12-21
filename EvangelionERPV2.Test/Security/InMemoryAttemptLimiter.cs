@@ -14,11 +14,5 @@ namespace EvangelionERPV2.Test.Security
             Counts[key]--;
             return Task.CompletedTask;
         }
-
-        public Task ClearAsync(string key)
-        {
-            Counts.Remove(key);
-            return Task.CompletedTask;
-        }
     }
 }
