@@ -88,7 +88,7 @@ resource "aws_security_group" "evangelionerpv2_tasks" {
     }
   }
 
-  # Deliberately not opened: 9101 (Prometheus, unauthenticated, carries an enterprise_id label),
+  # Deliberately not opened: 9101 (Prometheus, carries an enterprise_id label),
   # 5672/15672, 6379, 1433. Those stay on the Docker network or inside the VPC.
 
   egress {

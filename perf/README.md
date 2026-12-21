@@ -85,7 +85,7 @@ container, 5 s samples). Turn those into a report per spec §10.
 ## Not here on purpose
 
 Scraping `/metrics`. That is the Prometheus/Grafana stack's job (`docs/observability/`), which reads
-container port **9101** — the same registry, unauthenticated, and never published to a host port. The
+container port **9101** — the same registry, behind the `EVA_METRICS_TOKEN` bearer token, and never published to a host port. The
 rig does not scrape it. Not because it could not: k6 runs with `--network host`, and on Linux the host
 routes to the bridge subnet, so the container's own address (`docker inspect -f
 '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' evangelionerpv2_web`) plus `:9101` works —

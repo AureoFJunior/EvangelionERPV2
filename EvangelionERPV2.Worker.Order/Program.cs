@@ -1,5 +1,4 @@
 using Amazon.SecretsManager;
-using Prometheus;
 using EvangelionERPV2.Shared.Entities.RabbitMQ;
 using EvangelionERPV2.Shared.Utils;
 using EvangelionERPV2.Worker.OrderModule.OrderWorker.RabbitMQ;
@@ -14,7 +13,6 @@ namespace EvangelionERPV2.Worker.OrderModule.OrderWorker
         public static async Task Main(string[] args)
         {
             OrderLogConfig.Configure();
-            new KestrelMetricServer(port: 9101).Start();
 
             var host = CreateHostBuilder(args).Build();
             using (var scope = host.Services.CreateScope())
@@ -22,6 +20,7 @@ namespace EvangelionERPV2.Worker.OrderModule.OrderWorker
                 var serviceProvider = scope.ServiceProvider;
                 SharedFunctions.Initialize(serviceProvider);
             }
+            await MetricsServer.StartAsync(host.Services.GetRequiredService<IConfiguration>());
             await host.RunAsync();
         }
 

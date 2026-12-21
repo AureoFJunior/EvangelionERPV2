@@ -148,7 +148,7 @@ try
 
     app.MapMetrics("/metrics").RequireAuthorization(RbacPolicies.Metrics.Read);
 
-    new KestrelMetricServer(port: 9101).Start();
+    await MetricsServer.StartAsync(app.Configuration);
     app.MapHub<OrderHub>("/orderHub", options =>
     {
         options.Transports =

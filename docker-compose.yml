@@ -66,6 +66,7 @@ services:
       Storefront__Checkout__StripeTest__WebhookSecretName: ${EVA_STOREFRONT_CHECKOUT_STRIPE_TEST_WEBHOOK_SECRET_NAME:-}
       Storefront__Checkout__StripeTest__SiteUrl: ${EVA_STOREFRONT_CHECKOUT_STRIPE_TEST_SITE_URL:-}
       Storefront__Checkout__StripeTest__Currency: brl
+      Metrics__ScrapeToken: ${EVA_METRICS_TOKEN:-}
       Pdv__ApprovalPrivateKey: ${EVA_PDV_APPROVAL_PRIVATE_KEY:-}
       Stripe__SaasBilling__Enabled: ${EVA_SAAS_STRIPE_BILLING_ENABLED:-false}
       Stripe__SaasBilling__SecretKeyName: ${EVA_SAAS_STRIPE_SECRET_KEY_NAME:-}
@@ -229,6 +230,7 @@ services:
       EmailSettings__Port: ${EMAIL_SMTP_PORT:-587}
       EmailSettings__Username: ${EMAIL_SMTP_USER:-}
       EmailSettings__Password: ${EMAIL_SMTP_PASSWORD:-}
+      Metrics__ScrapeToken: ${EVA_METRICS_TOKEN:-}
       SelfAPIAuth: ${EVA_WORKER_SELF_API_AUTH:-evangelion/prd/selfapilogin:log}
       RabbitMQSettings__HostName: ${EVA_RABBITMQ_HOSTNAME:-evangelion/prd/rabbitmq-host:hostname}
       RabbitMQSettings__UserName: ${EVA_RABBITMQ_USERNAME:-evangelion/prd/rabbitmq-user:username}
@@ -275,6 +277,7 @@ services:
       EmailSettings__Port: ${EMAIL_SMTP_PORT:-587}
       EmailSettings__Username: ${EMAIL_SMTP_USER:-}
       EmailSettings__Password: ${EMAIL_SMTP_PASSWORD:-}
+      Metrics__ScrapeToken: ${EVA_METRICS_TOKEN:-}
       SelfAPIAuth: ${EVA_WORKER_SELF_API_AUTH:-evangelion/prd/selfapilogin:log}
       # Same Redis as the API: the broadcast workers lease it so only one replica sends a slot.
       RedisSettings__ConnectionString: ${EVA_REDIS_CONNECTION:-evangelion/prd/redis:ConnectionString}
@@ -323,6 +326,7 @@ services:
       EmailSettings__Port: ${EMAIL_SMTP_PORT:-587}
       EmailSettings__Username: ${EMAIL_SMTP_USER:-}
       EmailSettings__Password: ${EMAIL_SMTP_PASSWORD:-}
+      Metrics__ScrapeToken: ${EVA_METRICS_TOKEN:-}
       SelfAPIAuth: ${EVA_WORKER_SELF_API_AUTH:-evangelion/prd/selfapilogin:log}
       # Same Redis as the API: the sweep leases it so only one replica runs a pass.
       RedisSettings__ConnectionString: ${EVA_REDIS_CONNECTION:-evangelion/prd/redis:ConnectionString}

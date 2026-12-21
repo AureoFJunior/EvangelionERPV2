@@ -127,9 +127,9 @@ Each module follows a consistent layering model:
 - `/metrics` on 8080 requires an authenticated user with the metrics read permission. nginx answers
   404 for it: scraping happens on the internal network, so leaving the public route open would mean
   one relaxed RBAC policy is the whole distance to a public metrics endpoint
-- The API and all three workers also serve the same registry on **port 9101, unauthenticated and
-  never published** — no host port mapping, no security-group rule. Prometheus scrapes that. The
-  alternative was a never-expiring Supervisor token in a scraper's config file
+- The API and all three workers also serve the same registry on **port 9101, never published** — no
+  host port mapping, no security-group rule. It answers only the bearer token in
+  `EVA_METRICS_TOKEN`, which Prometheus sends; without that variable the port stays closed
 - Metrics carry an `enterprise_id` label on the opportunity-radar gauges, so treat them as
   confidential. Never label a metric with a user id, email, CPF/CNPJ or document number: a
   time-series database cannot honour a per-subject deletion request

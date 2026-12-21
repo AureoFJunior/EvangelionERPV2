@@ -37,6 +37,9 @@ services:
       # exactly like a rejected credential and is not. Either 644, or keep 600 and chown it to
       # 65534. On ECS the question does not arise: the platform injects the secret itself.
       - ./.secrets:/run/secrets:ro
+    secrets:
+      - source: metrics_token
+        target: /run/metrics/token
     healthcheck:
       test: ["CMD", "wget", "--spider", "-q", "http://localhost:9090/-/healthy"]
       interval: 30s
@@ -142,6 +145,11 @@ services:
 networks:
   custom_network:
     driver: bridge
+
+# Prometheus refuses to start while EVA_METRICS_TOKEN is unset; other services are not affected.
+secrets:
+  metrics_token:
+    environment: EVA_METRICS_TOKEN
 
 volumes:
   prometheus_data:
