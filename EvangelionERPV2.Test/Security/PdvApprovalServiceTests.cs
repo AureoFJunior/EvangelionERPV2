@@ -121,6 +121,18 @@ namespace EvangelionERPV2.Test.Security
         }
 
         [Theory]
+        [InlineData("caixa-01")]
+        [InlineData(" CAIXA-01 ")]
+        public async Task AnOfflineProofNamingTheTillAsItLoggedIn_IsApproved(string terminalId)
+        {
+            var claim = Claim();
+            var proof = Encrypt(Proof(claim, Pin) with { TerminalId = terminalId });
+            var (approval, _) = await Service().VerifyProofAsync(claim, proof);
+
+            Assert.True(PdvApprovalService.Approves(approval, claim));
+        }
+
+        [Theory]
         [InlineData("approval")]
         [InlineData("terminal")]
         [InlineData("supervisor")]
@@ -135,7 +147,7 @@ namespace EvangelionERPV2.Test.Security
             sealedFor = field switch
             {
                 "approval" => sealedFor with { ApprovalId = Guid.NewGuid() },
-                "terminal" => sealedFor with { TerminalId = "CAIXA-02" },
+                "terminal" => sealedFor with { TerminalId = "caixa-02" },
                 "supervisor" => sealedFor with { SupervisorId = Guid.NewGuid() },
                 "sale" => sealedFor with { SaleId = Guid.NewGuid() },
                 "action" => sealedFor with { Action = RbacPermissions.Pdv.VoidItem },

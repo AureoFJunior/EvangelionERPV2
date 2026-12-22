@@ -70,7 +70,8 @@ namespace EvangelionERPV2.Web.Security
 
         private static bool Describes(PdvApprovalProof proof, PdvApprovalClaim claim) =>
             proof.ApprovalId == claim.ApprovalId
-            && proof.TerminalId == claim.Terminal?.TerminalId
+            && claim.Terminal is { } terminal
+            && string.Equals(proof.TerminalId?.Trim(), terminal.TerminalId, StringComparison.OrdinalIgnoreCase)
             && proof.SupervisorId == claim.SupervisorUserId
             && proof.SaleId == claim.ClientSaleId
             && proof.Action == claim.Permission
