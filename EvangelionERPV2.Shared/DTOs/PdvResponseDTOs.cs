@@ -161,6 +161,7 @@ namespace EvangelionERPV2.Shared.DTOs
         public decimal Quantity { get; set; }
         public decimal CatalogPrice { get; set; }
         public decimal ChargedPrice { get; set; }
+        public bool IsWeighed { get; set; }
     }
 
     /// <summary>An offline sale discounted above the cashier limit without a verified approval.</summary>

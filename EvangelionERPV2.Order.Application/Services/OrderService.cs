@@ -813,9 +813,10 @@ namespace EvangelionERPV2.OrderModule.Application.Services
             if (order.Channel != (int)EnumOrderChannel.Erp)
                 return;
 
-            var catalog = products.ToDictionary(x => x.Id, x => x.DefaultValue);
+            var catalog = products.ToDictionary(x => x.Id);
             var isBelow = (order.OrderedProduct ?? Enumerable.Empty<OrderedProduct>()).Any(line =>
-                catalog.TryGetValue(line.ProductId, out var price) && CatalogPrice.Shortfall(price, line.Value, line.Quantity) > 0);
+                catalog.TryGetValue(line.ProductId, out var product)
+                && CatalogPrice.Shortfall(product.DefaultValue, line.Value, line.Quantity, CatalogPrice.IsWeighed(product.UnitOfMeasure)) > 0);
 
             if (!isBelow)
                 return;

@@ -647,14 +647,15 @@ namespace EvangelionERPV2.PdvModule.Application.Services
             var catalog = await _appDbContext.Product
                 .AsNoTracking()
                 .Where(product => product.EnterpriseId == enterpriseId && productIds.Contains(product.Id))
-                .ToDictionaryAsync(product => product.Id, product => product.DefaultValue);
+                .ToDictionaryAsync(product => product.Id, product => new { product.DefaultValue, product.UnitOfMeasure });
 
             var lines = items.Select(item => new PdvReviewLineDTO
             {
                 ProductId = item.ProductId,
                 Quantity = item.Quantity,
-                CatalogPrice = catalog.GetValueOrDefault(item.ProductId, item.Value),
-                ChargedPrice = item.Value
+                CatalogPrice = catalog.TryGetValue(item.ProductId, out var product) ? product.DefaultValue : item.Value,
+                ChargedPrice = item.Value,
+                IsWeighed = product != null && CatalogPrice.IsWeighed(product.UnitOfMeasure)
             }).ToList();
 
             var discount = Math.Max(RoundMoney(request.DiscountAmount), CatalogDifference(lines));
@@ -690,7 +691,7 @@ namespace EvangelionERPV2.PdvModule.Application.Services
         }
 
         private static decimal CatalogDifference(IEnumerable<PdvReviewLineDTO> lines) =>
-            lines.Sum(line => CatalogPrice.Shortfall(line.CatalogPrice, line.ChargedPrice, line.Quantity));
+            lines.Sum(line => CatalogPrice.Shortfall(line.CatalogPrice, line.ChargedPrice, line.Quantity, line.IsWeighed));
 
         private static decimal RoundMoney(decimal value) => CatalogPrice.RoundMoney(value);
 

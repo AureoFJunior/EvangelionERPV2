@@ -102,6 +102,20 @@ namespace EvangelionERPV2.OrderModule.Test
                 () => _service.CreateAsync(Order((productId, quantity, 35.16m / quantity))));
         }
 
+        [Theory]
+        [InlineData(nameof(EnumUnitOfMeasure.Kg), 0.01, false)]
+        [InlineData(nameof(EnumUnitOfMeasure.Kg), 0.02, true)]
+        [InlineData(nameof(EnumUnitOfMeasure.Unit), 0.01, true)]
+        public async Task OnlyAWeighedLine_MayCarryACentOfRounding(string unitOfMeasure, double gap, bool needsApproval)
+        {
+            var order = Order((AddProduct(10m, unitOfMeasure), 1m, 10m - (decimal)gap));
+
+            if (needsApproval)
+                await Assert.ThrowsAsync<PriceBelowCatalogException>(() => _service.CreateAsync(order));
+            else
+                Assert.Null((await _service.CreateAsync(order)).BelowCatalogApprovedByUserId);
+        }
+
         [Fact]
         public async Task AnotherTenantsProduct_IsNeverPricedFromItsCatalog()
         {
@@ -146,7 +160,7 @@ namespace EvangelionERPV2.OrderModule.Test
             Assert.Equal(_userId, sent?.BelowCatalogApprovedByUserId);
         }
 
-        private Guid AddProduct(decimal price)
+        private Guid AddProduct(decimal price, string unitOfMeasure = nameof(EnumUnitOfMeasure.Unit))
         {
             var product = new Product
             {
@@ -155,6 +169,7 @@ namespace EvangelionERPV2.OrderModule.Test
                 IsActive = true,
                 Name = "Product",
                 DefaultValue = price,
+                UnitOfMeasure = unitOfMeasure,
                 StorageQuantity = 100
             };
             _products.Add(product);

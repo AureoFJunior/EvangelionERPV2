@@ -381,6 +381,20 @@ namespace EvangelionERPV2.PdvModule.Test
             Assert.Null(stored.DiscountApprovalId);
         }
 
+        [Theory]
+        [InlineData(nameof(EnumUnitOfMeasure.Kg), 0.01, true)]
+        [InlineData(nameof(EnumUnitOfMeasure.Kg), 0.02, false)]
+        [InlineData(nameof(EnumUnitOfMeasure.Unit), 0.01, false)]
+        public async Task OnlyAWeighedLine_MayCarryACentOfRounding(string unitOfMeasure, double gap, bool isAccepted)
+        {
+            await SeedAsync(0);
+            var charged = 10m - (decimal)gap;
+            var sale = Sale(charged, 0m);
+            sale.Items = [new PdvSaleItemRequestDTO { ProductId = await AddProductAsync(10m, unitOfMeasure: unitOfMeasure), Quantity = 1m, Value = charged }];
+
+            Assert.Equal(isAccepted ? null : PdvSaleSyncResultDTO.DiscountApprovalRequired, (await SyncAsync(sale)).RejectCode);
+        }
+
         [Fact]
         public async Task ASaleWhoseEveryUnitIsReplayedOnce_IsRecordedOnce()
         {
@@ -419,9 +433,13 @@ namespace EvangelionERPV2.PdvModule.Test
             }, _enterpriseId, _userId);
         }
 
-        private async Task<Guid> AddProductAsync(decimal price, Guid? id = null)
+        private async Task<Guid> AddProductAsync(decimal price, Guid? id = null, string unitOfMeasure = nameof(EnumUnitOfMeasure.Unit))
         {
-            var product = new Product { Id = id ?? Guid.NewGuid(), Name = "Item", EnterpriseId = _enterpriseId, DefaultValue = price, IsActive = true };
+            var product = new Product
+            {
+                Id = id ?? Guid.NewGuid(), Name = "Item", EnterpriseId = _enterpriseId, DefaultValue = price,
+                UnitOfMeasure = unitOfMeasure, IsActive = true
+            };
             _context.Product.Add(product);
             await _context.SaveChangesAsync();
             return product.Id;
