@@ -8,6 +8,7 @@ using EvangelionERPV2.Shared.Entities;
 using EvangelionERPV2.Shared.Enums;
 using EvangelionERPV2.Shared.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Moq;
 
 namespace EvangelionERPV2.PdvModule.Test
@@ -25,14 +26,14 @@ namespace EvangelionERPV2.PdvModule.Test
         private readonly Guid _productId = Guid.NewGuid();
         private readonly AppDbContext _context;
         private readonly PdvService _service;
+        private readonly Mock<IOrderService<Order>> _orders = new();
         private bool _failNextOrder;
 
         public PdvDiscountLimitTests()
         {
             _context = _database.CreateContext();
 
-            var orders = new Mock<IOrderService<Order>>();
-            orders.Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()))
+            _orders.Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()))
                 .ReturnsAsync((Order order, bool _, bool _, string? _, Guid? _) =>
                 {
                     if (_failNextOrder)
@@ -44,16 +45,18 @@ namespace EvangelionERPV2.PdvModule.Test
                     return order;
                 });
 
-            _service = new PdvService(_context,
-                new Repository<CashSession>(_context),
-                new Repository<CashMovement>(_context),
-                new Repository<PdvSale>(_context),
-                new Repository<PdvSalePayment>(_context),
-                orders.Object,
-                new Mock<IProductService<Product>>().Object,
-                new Repository<PdvCharge>(_context),
-                PixProviderStubs.Object());
+            _service = Service(_context);
         }
+
+        private PdvService Service(AppDbContext context) => new(context,
+            new Repository<CashSession>(context),
+            new Repository<CashMovement>(context),
+            new Repository<PdvSale>(context),
+            new Repository<PdvSalePayment>(context),
+            _orders.Object,
+            new Mock<IProductService<Product>>().Object,
+            new Repository<PdvCharge>(context),
+            PixProviderStubs.Object());
 
         public void Dispose() => _database.Dispose();
 
@@ -268,6 +271,91 @@ namespace EvangelionERPV2.PdvModule.Test
             var stored = await _context.PdvSale.AsNoTracking().SingleAsync();
             Assert.Equal(sale.DiscountApproval!.ApprovalId, stored.DiscountApprovalId);
             Assert.False(stored.NeedsReview);
+        }
+
+        [Fact]
+        public async Task ASaleWhoseProcessingLeaseExpired_IsCheckedAgain()
+        {
+            await SeedAsync(10);
+            var original = Sale(100m, 0m);
+            await FailBeforeTheOrderAsync(original);
+
+            var stuck = await _context.PdvSale.SingleAsync();
+            stuck.Status = (int)EnumPdvSaleStatus.Processing;
+            stuck.UpdatedAt = DateTime.UtcNow.AddHours(-1);
+            await _context.SaveChangesAsync();
+
+            var changed = Sale(80m, 0m);
+            changed.ClientSaleId = original.ClientSaleId;
+
+            Assert.Equal(PdvSaleSyncResultDTO.DiscountApprovalRequired, (await SyncAsync(changed)).RejectCode);
+            Assert.Null((await _context.PdvSale.AsNoTracking().SingleAsync()).OrderId);
+        }
+
+        [Fact]
+        public async Task ASaleThatLostTheRaceToRecordItsClaim_IsCheckedAgainstItsOwnLines()
+        {
+            await SeedAsync(10);
+            var sale = Sale(80m, 0m);
+            sale.SoldOffline = true;
+            var session = await _context.CashSession.AsNoTracking().SingleAsync();
+            var rival = new RecordRivalClaim(_database, new PdvSale
+            {
+                Id = Guid.NewGuid(), EnterpriseId = _enterpriseId, ClientSaleId = sale.ClientSaleId,
+                CashSessionId = session.Id, TerminalId = Terminal, UserId = _userId, SoldAtLocal = DateTime.UtcNow,
+                Status = (int)EnumPdvSaleStatus.Pending, CreatedAt = DateTime.UtcNow, IsActive = true
+            });
+
+            var result = await Service(_database.CreateContext(rival))
+                .SyncSaleAsync(sale, _enterpriseId, _userId, Cashier);
+
+            Assert.True(rival.Recorded);
+            Assert.Equal((int)EnumPdvSaleStatus.Synced, result.Status);
+            var stored = await _context.PdvSale.AsNoTracking().SingleAsync();
+            Assert.True(stored.NeedsReview);
+            Assert.NotNull(stored.ReviewLines);
+        }
+
+        [Fact]
+        public async Task ASaleWhoseOrderAlreadyExists_IsLinkedToItWithoutCheckingTheResend()
+        {
+            await SeedAsync(10);
+            var original = Sale(100m, 0m);
+            await FailBeforeTheOrderAsync(original);
+            var orderId = Guid.NewGuid();
+            _orders.Setup(x => x.GetByExternalReferenceAsync(_enterpriseId, It.IsAny<string>()))
+                .ReturnsAsync(new Order { Id = orderId, EnterpriseId = _enterpriseId });
+
+            var changed = Sale(80m, 0m);
+            changed.ClientSaleId = original.ClientSaleId;
+
+            Assert.Equal((int)EnumPdvSaleStatus.Synced, (await SyncAsync(changed)).Status);
+            var stored = await _context.PdvSale.AsNoTracking().SingleAsync();
+            Assert.Equal(orderId, stored.OrderId);
+            Assert.Equal(0m, stored.DiscountAmount);
+            Assert.False(stored.NeedsReview);
+            _orders.Verify(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()), Times.Once);
+        }
+
+        /// <summary>Records another request's claim for the same sale just before this one records its own.</summary>
+        private sealed class RecordRivalClaim(PdvTestContext database, PdvSale rival) : DbCommandInterceptor
+        {
+            public bool Recorded { get; private set; }
+
+            public override async ValueTask<InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
+                System.Data.Common.DbCommand command, CommandEventData eventData,
+                InterceptionResult<System.Data.Common.DbDataReader> result, CancellationToken cancellationToken = default)
+            {
+                if (!Recorded && command.CommandText.Contains("\"Product\""))
+                {
+                    Recorded = true;
+                    var other = database.CreateContext();
+                    other.PdvSale.Add(rival);
+                    await other.SaveChangesAsync(cancellationToken);
+                }
+
+                return result;
+            }
         }
 
         private async Task FailBeforeTheOrderAsync(PdvSaleSyncRequestDTO sale)

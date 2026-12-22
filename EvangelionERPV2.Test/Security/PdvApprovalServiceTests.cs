@@ -192,6 +192,15 @@ namespace EvangelionERPV2.Test.Security
         }
 
         [Fact]
+        public async Task AnOfflineProofFromACallerWithoutATerminal_StaysUnverified()
+        {
+            var claim = Claim();
+            var (approval, _) = await Service().VerifyProofAsync(claim with { Terminal = null }, Seal(claim));
+
+            Assert.Equal((int)EnumPdvApprovalOutcome.Unverified, approval.Outcome);
+        }
+
+        [Fact]
         public async Task ASupervisorWhoIsInactiveOrLacksThePermission_CannotApprove()
         {
             _supervisor.IsActive = false;

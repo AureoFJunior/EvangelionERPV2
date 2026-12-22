@@ -7,6 +7,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using EvangelionERPV2.Shared.Utils;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Moq;
 
@@ -80,10 +81,11 @@ namespace EvangelionERPV2.PdvModule.Test
 #pragma warning restore EF1002
         }
 
-        public AppDbContext CreateContext()
+        public AppDbContext CreateContext(params IInterceptor[] interceptors)
         {
             var options = new DbContextOptionsBuilder<AppDbContext>()
                 .UseSqlite(_connectionString)
+                .AddInterceptors(interceptors)
                 .Options;
 
             var context = new AppDbContext(

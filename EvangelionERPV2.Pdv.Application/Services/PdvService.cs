@@ -449,7 +449,10 @@ namespace EvangelionERPV2.PdvModule.Application.Services
             {
                 if (sale.OrderId == null)
                 {
-                    if (!created)
+                    var externalReference = SaleExternalReference(request.ClientSaleId);
+                    var order = await _orderService.GetByExternalReferenceAsync(enterpriseId, externalReference);
+
+                    if (order == null && !created)
                     {
                         var discount = await CheckDiscountAsync(request, items, enterpriseId, authority);
                         if (!discount.IsAllowed && !IsOffline(request, authority))
@@ -463,9 +466,6 @@ namespace EvangelionERPV2.PdvModule.Application.Services
                         _saleRepository.Update(sale);
                         await _saleRepository.CommitAsync();
                     }
-
-                    var externalReference = SaleExternalReference(request.ClientSaleId);
-                    var order = await _orderService.GetByExternalReferenceAsync(enterpriseId, externalReference);
 
                     if (order == null)
                     {
