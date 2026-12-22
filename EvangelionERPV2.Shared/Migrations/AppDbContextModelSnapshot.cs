@@ -2554,6 +2554,10 @@ namespace EvangelionERPV2.Shared.Migrations
                         .HasPrecision(18, 2)
                         .HasColumnType("decimal(18,2)");
 
+                    b.Property<decimal>("ApprovedGross")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("decimal(18,2)");
+
                     b.Property<Guid>("ClientOverrideId")
                         .HasColumnType("uniqueidentifier");
 

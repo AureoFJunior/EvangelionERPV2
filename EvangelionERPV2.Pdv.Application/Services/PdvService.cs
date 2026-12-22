@@ -683,7 +683,8 @@ namespace EvangelionERPV2.PdvModule.Application.Services
                 && approval.TerminalId == terminalId
                 && approval.ClientSaleId == request.ClientSaleId
                 && approval.Permission == PdvSaleAuthority.OverrideDiscountPermission
-                && approval.Amount >= discount);
+                && approval.Amount >= discount
+                && approval.ApprovedGross == gross);
 
             return new DiscountCheck(isCovered, isCovered ? claimedApproval.ApprovalId : null, lines);
         }

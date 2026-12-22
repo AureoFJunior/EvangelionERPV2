@@ -18,6 +18,7 @@ namespace EvangelionERPV2.Web.Security
         Guid ClientSaleId,
         string Permission,
         decimal Amount,
+        decimal ApprovedGross,
         DateTime OccurredAt);
 
     /// <summary>
@@ -66,7 +67,8 @@ namespace EvangelionERPV2.Web.Security
             && approval.SupervisorUserId == claim.SupervisorUserId
             && approval.ClientSaleId == claim.ClientSaleId
             && approval.Permission == claim.Permission
-            && approval.Amount == claim.Amount;
+            && approval.Amount == claim.Amount
+            && approval.ApprovedGross == claim.ApprovedGross;
 
         private static bool Describes(PdvApprovalProof proof, PdvApprovalClaim claim) =>
             proof.ApprovalId == claim.ApprovalId
@@ -76,6 +78,7 @@ namespace EvangelionERPV2.Web.Security
             && proof.SaleId == claim.ClientSaleId
             && proof.Action == claim.Permission
             && proof.Amount == claim.Amount
+            && proof.ApprovedGross == claim.ApprovedGross
             && proof.OccurredAt == ToUnixSeconds(claim.OccurredAt);
 
         private static long ToUnixSeconds(DateTime value) =>
@@ -97,7 +100,8 @@ namespace EvangelionERPV2.Web.Security
                 claim.Permission,
                 outcome,
                 claim.OccurredAt,
-                claim.Amount);
+                claim.Amount,
+                claim.ApprovedGross);
 
             try
             {

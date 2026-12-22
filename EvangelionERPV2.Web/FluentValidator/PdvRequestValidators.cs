@@ -204,6 +204,9 @@ namespace EvangelionERPV2.Web.FluentValidator
                 .MaximumLength(64).WithMessage("Permission is too long.");
 
             RuleFor(x => x.Amount).GreaterThanOrEqualTo(0).WithMessage("Amount must be zero or greater.");
+            RuleFor(x => x.ApprovedGross)
+                .GreaterThanOrEqualTo(0).WithMessage("ApprovedGross must be zero or greater.")
+                .Must(value => decimal.Round(value, 2) == value).WithMessage("ApprovedGross has at most two decimal places.");
             RuleFor(x => x.Proof).MaximumLength(1024).WithMessage("Proof is too long.");
         }
     }
@@ -224,6 +227,9 @@ namespace EvangelionERPV2.Web.FluentValidator
                 .MaximumLength(64).WithMessage("Permission is too long.");
 
             RuleFor(x => x.Amount).GreaterThanOrEqualTo(0).WithMessage("Amount must be zero or greater.");
+            RuleFor(x => x.ApprovedGross)
+                .GreaterThanOrEqualTo(0).WithMessage("ApprovedGross must be zero or greater.")
+                .Must(value => decimal.Round(value, 2) == value).WithMessage("ApprovedGross has at most two decimal places.");
         }
     }
 
@@ -233,6 +239,9 @@ namespace EvangelionERPV2.Web.FluentValidator
         {
             RuleFor(x => x.ApprovalId).NotEmpty().WithMessage("ApprovalId is required.");
             RuleFor(x => x.SupervisorUserId).NotEmpty().WithMessage("SupervisorUserId is required.");
+            RuleFor(x => x.ApprovedGross)
+                .GreaterThanOrEqualTo(0).WithMessage("ApprovedGross must be zero or greater.")
+                .Must(value => decimal.Round(value, 2) == value).WithMessage("ApprovedGross has at most two decimal places.");
             RuleFor(x => x.Proof).MaximumLength(1024).WithMessage("Proof is too long.");
         }
     }

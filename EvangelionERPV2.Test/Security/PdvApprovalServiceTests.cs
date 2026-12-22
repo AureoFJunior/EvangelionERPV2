@@ -139,6 +139,7 @@ namespace EvangelionERPV2.Test.Security
         [InlineData("sale")]
         [InlineData("action")]
         [InlineData("amount")]
+        [InlineData("gross")]
         [InlineData("time")]
         public async Task AnOfflineProofForAnythingElse_StaysUnverified(string field)
         {
@@ -152,6 +153,7 @@ namespace EvangelionERPV2.Test.Security
                 "sale" => sealedFor with { SaleId = Guid.NewGuid() },
                 "action" => sealedFor with { Action = RbacPermissions.Pdv.VoidItem },
                 "amount" => sealedFor with { Amount = 999m },
+                "gross" => sealedFor with { ApprovedGross = 137.89m },
                 _ => sealedFor with { OccurredAt = sealedFor.OccurredAt - 60 }
             };
 
@@ -219,18 +221,18 @@ namespace EvangelionERPV2.Test.Security
         public void AProofForTheLongestTerminalName_FitsA4096BitKey()
         {
             using var rsa = RSA.Create(4096);
-            var proof = Proof(Claim(), "123456789012") with { TerminalId = new string('A', 64), Amount = 9999999999.99m };
+            var proof = Proof(Claim(), "123456789012") with { TerminalId = new string('A', 64), Amount = 9999999999.99m, ApprovedGross = 9999999999.99m };
 
             rsa.Encrypt(Serialize(proof), RSAEncryptionPadding.OaepSHA256);
         }
 
         private PdvApprovalClaim Claim() => new(
             _enterpriseId, Guid.NewGuid(), _terminal, Guid.NewGuid(), _supervisor.Id, Guid.NewGuid(),
-            RbacPermissions.Pdv.OverrideDiscount, 12.50m, DateTime.UtcNow);
+            RbacPermissions.Pdv.OverrideDiscount, 12.50m, 137.90m, DateTime.UtcNow);
 
         private static PdvApprovalProof Proof(PdvApprovalClaim claim, string pin) => new(
             claim.ApprovalId, claim.Terminal!.TerminalId, claim.SupervisorUserId, claim.ClientSaleId, claim.Permission,
-            claim.Amount, new DateTimeOffset(claim.OccurredAt).ToUnixTimeSeconds(), pin);
+            claim.Amount, claim.ApprovedGross, new DateTimeOffset(claim.OccurredAt).ToUnixTimeSeconds(), pin);
 
         private static string Seal(PdvApprovalClaim claim, string pin = Pin) => Encrypt(Proof(claim, pin));
 

@@ -39,6 +39,9 @@ namespace EvangelionERPV2.Shared.Entities
         /// <summary>What the till asked approval for, in money. Zero when the action has no amount.</summary>
         public decimal Amount { get; set; }
 
+        /// <summary>The basket gross the approval was given for. Zero when the action has no amount.</summary>
+        public decimal ApprovedGross { get; set; }
+
         /// <summary><see cref="EnumPdvApprovalOutcome"/>. Decided by the server; a till's own claim is never stored here.</summary>
         public int Outcome { get; set; }
 
@@ -57,7 +60,8 @@ namespace EvangelionERPV2.Shared.Entities
             string permission,
             EnumPdvApprovalOutcome outcome,
             DateTime occurredAt,
-            decimal amount = 0m) =>
+            decimal amount = 0m,
+            decimal approvedGross = 0m) =>
             new()
             {
                 Id = Guid.NewGuid(),
@@ -69,6 +73,7 @@ namespace EvangelionERPV2.Shared.Entities
                 ClientSaleId = clientSaleId,
                 Permission = permission,
                 Amount = amount,
+                ApprovedGross = approvedGross,
                 Outcome = (int)outcome,
                 Succeeded = outcome == EnumPdvApprovalOutcome.Approved,
                 OccurredAt = occurredAt

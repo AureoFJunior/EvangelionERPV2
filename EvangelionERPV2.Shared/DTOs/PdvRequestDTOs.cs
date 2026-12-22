@@ -123,6 +123,7 @@ namespace EvangelionERPV2.Shared.DTOs
         public Guid ApprovalId { get; set; }
         public Guid SupervisorUserId { get; set; }
         public DateTime OccurredAt { get; set; }
+        public decimal ApprovedGross { get; set; }
         public string? Proof { get; set; }
     }
 
@@ -137,6 +138,9 @@ namespace EvangelionERPV2.Shared.DTOs
         public string Permission { get; set; } = string.Empty;
         public Guid ClientSaleId { get; set; }
         public decimal Amount { get; set; }
+
+        /// <summary>The basket's gross at catalog or charged price, whichever is higher, line by line.</summary>
+        public decimal ApprovedGross { get; set; }
     }
 
     /// <summary>A batch of sales drained from a terminal's outbox after it came back online.</summary>
@@ -185,6 +189,7 @@ namespace EvangelionERPV2.Shared.DTOs
 
         public string Permission { get; set; } = string.Empty;
         public decimal Amount { get; set; }
+        public decimal ApprovedGross { get; set; }
 
         /// <summary>The offline approval, encrypted to the server's approval key. Without it the override is stored as unverified.</summary>
         public string? Proof { get; set; }

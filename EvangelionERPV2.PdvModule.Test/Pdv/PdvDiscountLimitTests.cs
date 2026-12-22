@@ -7,6 +7,7 @@ using EvangelionERPV2.Shared.DTOs;
 using EvangelionERPV2.Shared.Entities;
 using EvangelionERPV2.Shared.Enums;
 using EvangelionERPV2.Shared.Repositories;
+using EvangelionERPV2.Shared.Utils;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Moq;
@@ -358,6 +359,28 @@ namespace EvangelionERPV2.PdvModule.Test
             }
         }
 
+        [Fact]
+        public async Task AnApprovalForABiggerBasket_DoesNotCoverASmallerOne()
+        {
+            await SeedAsync(0);
+            var other = await AddProductAsync(50m);
+            var approved = Sale(80m, 20m);
+            approved.Items = [.. approved.Items, new PdvSaleItemRequestDTO { ProductId = other, Quantity = 1, Value = 50m }];
+            await ApproveAsync(approved);
+
+            var smaller = Sale(80m, 20m);
+            smaller.ClientSaleId = approved.ClientSaleId;
+            smaller.DiscountApproval = approved.DiscountApproval;
+
+            Assert.Equal(PdvSaleSyncResultDTO.DiscountApprovalRequired, (await SyncAsync(smaller)).RejectCode);
+
+            smaller.SoldOffline = true;
+            Assert.Equal((int)EnumPdvSaleStatus.Synced, (await SyncAsync(smaller)).Status);
+            var stored = await _context.PdvSale.AsNoTracking().SingleAsync();
+            Assert.True(stored.NeedsReview);
+            Assert.Null(stored.DiscountApprovalId);
+        }
+
         private async Task FailBeforeTheOrderAsync(PdvSaleSyncRequestDTO sale)
         {
             _failNextOrder = true;
@@ -386,14 +409,21 @@ namespace EvangelionERPV2.PdvModule.Test
             return product.Id;
         }
 
+        private async Task<decimal> GrossAsync(PdvSaleSyncRequestDTO sale)
+        {
+            var catalog = await _context.Product.AsNoTracking().ToDictionaryAsync(product => product.Id, product => product.DefaultValue);
+            return sale.Items.Sum(item => CatalogPrice.RoundMoney(Math.Max(catalog[item.ProductId], item.Value) * item.Quantity));
+        }
+
         private async Task<PdvOverrideAudit> ApproveAsync(PdvSaleSyncRequestDTO sale, Action<PdvOverrideAudit>? change = null)
         {
             var approval = PdvOverrideAudit.Record(_enterpriseId, Guid.NewGuid(), Guid.NewGuid(), _userId, Terminal,
                 sale.ClientSaleId, PdvSaleAuthority.OverrideDiscountPermission, EnumPdvApprovalOutcome.Approved,
-                DateTime.UtcNow, sale.DiscountAmount);
+                DateTime.UtcNow, sale.DiscountAmount, await GrossAsync(sale));
             sale.DiscountApproval = new PdvDiscountApprovalRequestDTO
             {
-                ApprovalId = approval.ClientOverrideId, SupervisorUserId = approval.SupervisorUserId
+                ApprovalId = approval.ClientOverrideId, SupervisorUserId = approval.SupervisorUserId,
+                ApprovedGross = approval.ApprovedGross
             };
             change?.Invoke(approval);
             _context.PdvOverrideAudit.Add(approval);

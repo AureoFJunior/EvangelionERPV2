@@ -407,6 +407,7 @@ namespace EvangelionERPV2.Web.Controllers
                     request.ClientSaleId,
                     request.Permission.Trim(),
                     request.Amount,
+                    request.ApprovedGross,
                     request.OccurredAt),
                 request.Proof);
 
@@ -452,6 +453,7 @@ namespace EvangelionERPV2.Web.Controllers
                 request.ClientSaleId,
                 request.Permission.Trim(),
                 request.Amount,
+                request.ApprovedGross,
                 DateTime.UtcNow);
 
             var (approval, _) = await _approvals.VerifyPinAsync(claim, request.Pin);
@@ -491,6 +493,7 @@ namespace EvangelionERPV2.Web.Controllers
                         sale.ClientSaleId,
                         RbacPermissions.Pdv.OverrideDiscount,
                         sale.DiscountAmount,
+                        approval.ApprovedGross,
                         approval.OccurredAt),
                     approval.Proof);
             }

@@ -13,6 +13,7 @@ namespace EvangelionERPV2.Web.Security
         Guid SaleId,
         string Action,
         decimal Amount,
+        decimal ApprovedGross,
         long OccurredAt,
         string Pin);
 
