@@ -73,8 +73,10 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
             .ReturnsAsync((Guid _, Guid _, string destination, string _, long _, CancellationToken _) => $"tr_{destination}");
     }
 
-    [Fact]
-    public async Task PaidWebhook_TransfersToTheStoreThatShipped_AndKeepsAPendingRefundForTheOutOfStockStore()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PaidWebhook_TransfersToTheStoreThatShipped_AndKeepsAPendingRefundForTheOutOfStockStore(bool replayed)
     {
         var (aurora, traco, checkout) = await StripeCheckoutAsync(penStockAtPayment: 0);
         TransfersSucceed();
@@ -82,6 +84,7 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
             .ReturnsAsync(new StripeRefundSnapshot("re_traco", "pending", checkout.Id.ToString()));
         Delivers("paid", Paid(checkout));
 
+        _database.Commits.IsOn = replayed;
         await Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None);
 
         using var context = _database.CreateContext();
@@ -92,6 +95,7 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
         var refund = await context.StorefrontPaymentRefunds.SingleAsync();
         Assert.Equal((traco.Id, "re_traco", "pending", 13600L), (refund.EnterpriseId, refund.StripeRefundId, refund.Status, refund.AmountMinor));
         Assert.Equal([aurora.Id], await context.Order.Select(o => o.EnterpriseId!.Value).ToListAsync());
+        Assert.Equal(replayed, _database.Commits.Failed > 0);
     }
 
     [Fact]
@@ -400,13 +404,16 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
         Assert.Null((await Service().ResumePaymentAsync(checkout.Id))!.PaymentClientSecret);
     }
 
-    [Fact]
-    public async Task DuplicateDelivery_IsAcknowledgedWithoutSettlingTwice()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DuplicateDelivery_IsAcknowledgedWithoutSettlingTwice(bool replayed)
     {
         var (_, _, checkout) = await StripeCheckoutAsync();
         TransfersSucceed();
         Delivers("paid", Paid(checkout));
 
+        _database.Commits.IsOn = replayed;
         await Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None);
         await Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None);
 
@@ -416,6 +423,7 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
         Assert.Equal(1, (await context.StorefrontCheckout.SingleAsync()).SettleAttempts);
         _stripe.Verify(provider => provider.CreateTransferAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<string>(),
             It.IsAny<long>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
+        Assert.Equal(replayed, _database.Commits.Failed > 0);
     }
 
     [Fact]

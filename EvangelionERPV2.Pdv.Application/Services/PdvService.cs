@@ -800,7 +800,11 @@ namespace EvangelionERPV2.PdvModule.Application.Services
 
             await _saleRepository.ExecuteInTransactionAsync(async () =>
             {
-                _saleRepository.Update(sale);
+                var current = await _appDbContext.PdvSale.FirstAsync(item => item.Id == sale.Id);
+                current.Status = sale.Status;
+                current.SyncedAt = sale.SyncedAt;
+                current.UpdatedAt = sale.UpdatedAt;
+                _saleRepository.Update(current);
 
                 await _paymentRepository.CreateRangeAsync(payments.Select(payment => new PdvSalePayment
                 {

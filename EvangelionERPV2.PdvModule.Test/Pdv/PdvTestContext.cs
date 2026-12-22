@@ -1,3 +1,5 @@
+using System.Data.Common;
+using Microsoft.EntityFrameworkCore.Storage;
 using EvangelionERPV2.PdvModule.Application.Services;
 using EvangelionERPV2.Shared.Auditing;
 using System.Globalization;
@@ -81,11 +83,14 @@ namespace EvangelionERPV2.PdvModule.Test
 #pragma warning restore EF1002
         }
 
+        /// <summary>Set <see cref="FailEveryOtherCommit.IsOn"/> to replay every unit once from then on.</summary>
+        public FailEveryOtherCommit Commits { get; } = new();
+
         public AppDbContext CreateContext(params IInterceptor[] interceptors)
         {
             var options = new DbContextOptionsBuilder<AppDbContext>()
-                .UseSqlite(_connectionString)
-                .AddInterceptors(interceptors)
+                .UseSqlite(_connectionString, sqlite => sqlite.ExecutionStrategy(dependencies => new RetryingTestStrategy(dependencies)))
+                .AddInterceptors([Commits, .. interceptors])
                 .Options;
 
             var context = new AppDbContext(
@@ -131,5 +136,55 @@ namespace EvangelionERPV2.PdvModule.Test
                 new ConfigurationBuilder().AddInMemoryCollection().Build());
 
         public static StripePixProvider Object() => Mock().Object;
+    }
+
+    /// <summary>
+    /// Behaves like the SQL Server retrying strategy production uses: a transaction begun outside
+    /// <c>CreateExecutionStrategy().ExecuteAsync</c> throws, and a <see cref="TransientTestException"/>
+    /// replays the whole unit.
+    /// </summary>
+    internal sealed class RetryingTestStrategy(ExecutionStrategyDependencies dependencies)
+        : ExecutionStrategy(dependencies, maxRetryCount: 3, maxRetryDelay: TimeSpan.Zero)
+    {
+        protected override bool ShouldRetryOn(Exception exception) => exception is TransientTestException;
+
+        protected override TimeSpan? GetNextDelay(Exception lastException) =>
+            base.GetNextDelay(lastException) is null ? null : TimeSpan.Zero;
+    }
+
+    internal sealed class TransientTestException : Exception;
+
+    /// <summary>
+    /// While on, fails every other commit with a transient error, so each unit the strategy runs is
+    /// rolled back and replayed once before it commits.
+    /// </summary>
+    internal sealed class FailEveryOtherCommit : DbTransactionInterceptor
+    {
+        private int _commits;
+
+        public bool IsOn { get; set; }
+
+        public int Failed { get; private set; }
+
+        public override InterceptionResult TransactionCommitting(DbTransaction transaction, TransactionEventData eventData, InterceptionResult result)
+        {
+            FailEveryOther();
+            return result;
+        }
+
+        public override ValueTask<InterceptionResult> TransactionCommittingAsync(DbTransaction transaction, TransactionEventData eventData,
+            InterceptionResult result, CancellationToken cancellationToken = default)
+        {
+            FailEveryOther();
+            return ValueTask.FromResult(result);
+        }
+
+        private void FailEveryOther()
+        {
+            if (!IsOn || Interlocked.Increment(ref _commits) % 2 == 0)
+                return;
+            Failed++;
+            throw new TransientTestException();
+        }
     }
 }

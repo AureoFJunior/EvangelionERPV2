@@ -683,23 +683,23 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
 
         private async Task ProcessStripeWebhookAsync(StripeCheckoutWebhookSnapshot webhook, CancellationToken cancellationToken)
         {
-            Guid? settle;
-            await using (var transaction = await _context.Database.BeginTransactionAsync(cancellationToken))
+            var settle = await _context.InTransactionAsync<Guid?>(async (transaction, token) =>
             {
                 var recorded = await AddOnceAsync(_context.StorefrontStripeWebhookEvents, new StorefrontStripeWebhookEvent
                 {
                     Id = Guid.NewGuid(), StripeEventId = webhook.EventId,
                     StripeCheckoutSessionId = webhook.SessionId ?? webhook.Refund?.Id ?? "",
                     Type = webhook.Type.Length > 40 ? webhook.Type[..40] : webhook.Type, ProcessedAt = Now, CreatedAt = Now
-                }, item => item.StripeEventId == webhook.EventId, cancellationToken);
-                if (!recorded) return;
+                }, item => item.StripeEventId == webhook.EventId, token);
+                if (!recorded) return null;
 
-                settle = webhook.Refund is { } refund
-                    ? await ApplyRefundWebhookAsync(refund, cancellationToken)
-                    : await ApplyCheckoutSessionWebhookAsync(webhook, cancellationToken);
-                await _context.SaveChangesAsync(cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
-            }
+                var checkoutId = webhook.Refund is { } refund
+                    ? await ApplyRefundWebhookAsync(refund, token)
+                    : await ApplyCheckoutSessionWebhookAsync(webhook, token);
+                await _context.SaveChangesAsync(token);
+                await transaction.CommitAsync(token);
+                return checkoutId;
+            }, cancellationToken);
 
             if (settle is not { } checkoutId) return;
             try

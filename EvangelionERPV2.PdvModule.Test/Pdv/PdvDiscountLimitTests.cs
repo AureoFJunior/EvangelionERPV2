@@ -381,6 +381,24 @@ namespace EvangelionERPV2.PdvModule.Test
             Assert.Null(stored.DiscountApprovalId);
         }
 
+        [Fact]
+        public async Task ASaleWhoseEveryUnitIsReplayedOnce_IsRecordedOnce()
+        {
+            await SeedAsync(0);
+            var sale = Sale(100m, 0m);
+
+            _database.Commits.IsOn = true;
+            var result = await SyncAsync(sale);
+            _database.Commits.IsOn = false;
+
+            Assert.Equal((int)EnumPdvSaleStatus.Synced, result.Status);
+            Assert.True(_database.Commits.Failed > 0);
+            Assert.Single(await _context.PdvSalePayment.AsNoTracking().ToListAsync());
+            Assert.Single(await _context.CashMovement.AsNoTracking()
+                .Where(movement => movement.Type == (int)EnumCashMovementType.Sale).ToListAsync());
+            Assert.True((await SyncAsync(sale)).WasAlreadyRecorded);
+        }
+
         private async Task FailBeforeTheOrderAsync(PdvSaleSyncRequestDTO sale)
         {
             _failNextOrder = true;

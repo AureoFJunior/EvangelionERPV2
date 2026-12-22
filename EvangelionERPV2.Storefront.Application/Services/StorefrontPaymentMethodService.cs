@@ -71,21 +71,23 @@ public sealed class StorefrontPaymentMethodService(
             Consent = true,
             CreatedAt = DateTime.UtcNow
         };
-        await using (var transaction = await context.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken))
+        var stored = await context.InTransactionAsync<(bool Done, StorefrontPaymentSetupDTO? Setup)>(async (transaction, token) =>
         {
-            if (await IsDeletingAsync(request.ShopperId, cancellationToken)) return null;
+            if (await IsDeletingAsync(request.ShopperId, token)) return (true, null);
             context.StorefrontPaymentSetup.Add(pending);
             try
             {
-                await context.SaveChangesAsync(cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
-                return new StorefrontPaymentSetupDTO(created.Id, created.ClientSecret, PublishableKey!);
+                await context.SaveChangesAsync(token);
+                await transaction.CommitAsync(token);
+                return (true, new StorefrontPaymentSetupDTO(created.Id, created.ClientSecret, PublishableKey!));
             }
             catch (DbUpdateException)
             {
                 context.Entry(pending).State = EntityState.Detached;
+                return (false, null);
             }
-        }
+        }, cancellationToken, System.Data.IsolationLevel.Serializable);
+        if (stored.Done) return stored.Setup;
 
         var replay = await FindSetupAsync(request.ShopperId, request.RequestId, cancellationToken);
         if (replay is null || replay.Name != name || replay.SavedPaymentMethodId.HasValue)
@@ -123,15 +125,15 @@ public sealed class StorefrontPaymentMethodService(
         if (!string.Equals(card.Type, "card", StringComparison.Ordinal) || card.CustomerId != profile.StripeCustomerId) return null;
         await stripe.SetAllowRedisplayAsync(card.Id, cancellationToken);
 
-        await using (var transaction = await context.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken))
+        var saved = await context.InTransactionAsync<(bool Done, StorefrontPaymentMethodDTO? Method)>(async (transaction, token) =>
         {
-            if (await IsDeletingAsync(request.ShopperId, cancellationToken)) return null;
-            var setup = await context.StorefrontPaymentSetup.SingleOrDefaultAsync(item => item.Id == pending.Id, cancellationToken);
-            if (setup is null) return null;
+            if (await IsDeletingAsync(request.ShopperId, token)) return (true, null);
+            var setup = await context.StorefrontPaymentSetup.SingleOrDefaultAsync(item => item.Id == pending.Id, token);
+            if (setup is null) return (true, null);
             if (!setup.SavedPaymentMethodId.HasValue)
             {
                 var hasDefault = await context.StorefrontSavedPaymentMethods.AnyAsync(
-                    method => method.ShopperId == request.ShopperId && method.IsDefault, cancellationToken);
+                    method => method.ShopperId == request.ShopperId && method.IsDefault, token);
                 var method = new SavedPaymentMethodEntity
                 {
                     Id = Guid.NewGuid(),
@@ -150,9 +152,9 @@ public sealed class StorefrontPaymentMethodService(
                 setup.SavedPaymentMethodId = method.Id;
                 try
                 {
-                    await context.SaveChangesAsync(cancellationToken);
-                    await transaction.CommitAsync(cancellationToken);
-                    return ToDto(method);
+                    await context.SaveChangesAsync(token);
+                    await transaction.CommitAsync(token);
+                    return (true, ToDto(method));
                 }
                 catch (DbUpdateException)
                 {
@@ -160,7 +162,9 @@ public sealed class StorefrontPaymentMethodService(
                     context.Entry(setup).State = EntityState.Detached;
                 }
             }
-        }
+            return (false, null);
+        }, cancellationToken, System.Data.IsolationLevel.Serializable);
+        if (saved.Done) return saved.Method;
 
         var replay = await context.StorefrontSavedPaymentMethods.AsNoTracking()
             .SingleOrDefaultAsync(item => item.ShopperId == request.ShopperId && item.StripePaymentMethodId == card.Id, cancellationToken);
@@ -177,21 +181,23 @@ public sealed class StorefrontPaymentMethodService(
     public async Task<bool> SetDefaultAsync(Guid shopperId, Guid id, CancellationToken cancellationToken)
     {
         if (!Enabled) return false;
-        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
-        var selected = await context.StorefrontSavedPaymentMethods.SingleOrDefaultAsync(
-            method => method.Id == id && method.ShopperId == shopperId, cancellationToken);
-        if (selected is null) return false;
-        if (selected.IsDefault) return true;
+        return await context.InTransactionAsync(async (transaction, token) =>
+        {
+            var selected = await context.StorefrontSavedPaymentMethods.SingleOrDefaultAsync(
+                method => method.Id == id && method.ShopperId == shopperId, token);
+            if (selected is null) return false;
+            if (selected.IsDefault) return true;
 
-        var current = await context.StorefrontSavedPaymentMethods
-            .Where(method => method.ShopperId == shopperId && method.IsDefault)
-            .ToListAsync(cancellationToken);
-        foreach (var method in current) method.IsDefault = false;
-        await context.SaveChangesAsync(cancellationToken);
-        selected.IsDefault = true;
-        await context.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        return true;
+            var current = await context.StorefrontSavedPaymentMethods
+                .Where(method => method.ShopperId == shopperId && method.IsDefault)
+                .ToListAsync(token);
+            foreach (var method in current) method.IsDefault = false;
+            await context.SaveChangesAsync(token);
+            selected.IsDefault = true;
+            await context.SaveChangesAsync(token);
+            await transaction.CommitAsync(token);
+            return true;
+        }, cancellationToken);
     }
 
     public async Task<bool> RemoveAsync(Guid shopperId, Guid id, CancellationToken cancellationToken)
@@ -202,37 +208,43 @@ public sealed class StorefrontPaymentMethodService(
         if (method is null) return true;
 
         await stripe.DetachPaymentMethodAsync(method.StripePaymentMethodId, cancellationToken);
-        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
-        if (method.IsDefault)
+        return await context.InTransactionAsync(async (transaction, token) =>
         {
-            var fallback = await context.StorefrontSavedPaymentMethods
-                .Where(item => item.ShopperId == shopperId && item.Id != id)
-                .OrderByDescending(item => item.CreatedAt)
-                .FirstOrDefaultAsync(cancellationToken);
-            method.IsDefault = false;
-            await context.SaveChangesAsync(cancellationToken);
-            if (fallback is not null) fallback.IsDefault = true;
-        }
-        context.StorefrontSavedPaymentMethods.Remove(method);
-        await context.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        return true;
+            var removed = await context.StorefrontSavedPaymentMethods.SingleOrDefaultAsync(
+                item => item.Id == id && item.ShopperId == shopperId, token);
+            if (removed is null) return true;
+            if (removed.IsDefault)
+            {
+                var fallback = await context.StorefrontSavedPaymentMethods
+                    .Where(item => item.ShopperId == shopperId && item.Id != id)
+                    .OrderByDescending(item => item.CreatedAt)
+                    .FirstOrDefaultAsync(token);
+                removed.IsDefault = false;
+                await context.SaveChangesAsync(token);
+                if (fallback is not null) fallback.IsDefault = true;
+            }
+            context.StorefrontSavedPaymentMethods.Remove(removed);
+            await context.SaveChangesAsync(token);
+            await transaction.CommitAsync(token);
+            return true;
+        }, cancellationToken);
     }
 
     public async Task RemoveAllAsync(Guid shopperId, CancellationToken cancellationToken)
     {
-        StorefrontPaymentProfile? profile;
-        await using (var gate = await context.Database.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken))
+        var profile = await context.InTransactionAsync(async (gate, token) =>
         {
-            profile = await context.StorefrontPaymentProfile.SingleOrDefaultAsync(item => item.ShopperId == shopperId, cancellationToken);
-            if (profile is null) return;
-            if (!profile.IsDeleting)
+            var marked = await context.StorefrontPaymentProfile.SingleOrDefaultAsync(item => item.ShopperId == shopperId, token);
+            if (marked is null) return null;
+            if (!marked.IsDeleting)
             {
-                profile.IsDeleting = true;
-                await context.SaveChangesAsync(cancellationToken);
+                marked.IsDeleting = true;
+                await context.SaveChangesAsync(token);
             }
-            await gate.CommitAsync(cancellationToken);
-        }
+            await gate.CommitAsync(token);
+            return marked;
+        }, cancellationToken, System.Data.IsolationLevel.Serializable);
+        if (profile is null) return;
 
         var methods = await context.StorefrontSavedPaymentMethods
             .Where(item => item.ShopperId == shopperId)

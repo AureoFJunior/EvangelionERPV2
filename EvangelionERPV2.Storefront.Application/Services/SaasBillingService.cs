@@ -267,113 +267,115 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
         catch (Exception exception) when (exception is StripeException or FormatException)
         { throw new StripeWebhookSignatureException("Invalid Stripe signature.", exception); }
 
-        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
-        var processed = new SaasStripeWebhookEvent { Id = Guid.NewGuid(), StripeEventId = stripeEvent.Id,
-            Type = stripeEvent.Type, ProcessedAtUtc = DateTime.UtcNow };
-        context.SaasStripeWebhookEvents.Add(processed);
-        try { await context.SaveChangesAsync(cancellationToken); }
-        catch (DbUpdateException)
+        await context.InTransactionAsync(async (transaction, token) =>
         {
-            context.Entry(processed).State = EntityState.Detached;
-            if (await context.SaasStripeWebhookEvents.AnyAsync(row => row.StripeEventId == stripeEvent.Id, cancellationToken)) return;
-            throw;
-        }
-
-        var createdAt = stripeEvent.Created;
-        Enterprise? enterprise = null;
-        string? customerId = null;
-        string? subscriptionId = null;
-        string? status = null;
-        DateTime? periodEnd = null;
-        var cancelAtPeriodEnd = false;
-        string? interval = null;
-        var checkoutExpired = false;
-        string? checkoutSessionId = null;
-
-        if (stripeEvent.Data.Object is Session session && session.Mode == "subscription")
-        {
-            customerId = session.CustomerId;
-            subscriptionId = session.SubscriptionId;
-            checkoutSessionId = session.Id;
-            checkoutExpired = stripeEvent.Type == "checkout.session.expired";
-            if (Guid.TryParse(session.ClientReferenceId, out var id))
-                enterprise = await context.Enterprise.IgnoreQueryFilters().SingleOrDefaultAsync(row => row.Id == id, cancellationToken);
-        }
-        else if (stripeEvent.Data.Object is Subscription subscription)
-        {
-            customerId = subscription.CustomerId;
-            subscriptionId = subscription.Id;
-            status = subscription.Status;
-            periodEnd = subscription.Items?.Data.FirstOrDefault()?.CurrentPeriodEnd;
-            cancelAtPeriodEnd = subscription.CancelAtPeriodEnd;
-            interval = subscription.Items?.Data.FirstOrDefault()?.Price?.Recurring?.Interval;
-        }
-        if (enterprise is null && !string.IsNullOrWhiteSpace(customerId))
-            enterprise = await context.Enterprise.IgnoreQueryFilters().SingleOrDefaultAsync(row => row.SaasStripeCustomerId == customerId, cancellationToken);
-        if (checkoutExpired && string.IsNullOrWhiteSpace(enterprise?.SaasStripeSubscriptionId)) status = "incomplete_expired";
-
-        var linked = true;
-        if (enterprise is not null && stripeEvent.Data.Object is Subscription)
-        {
-            var deleted = stripeEvent.Type == "customer.subscription.deleted";
-            if (!deleted && !(enterprise.SaasStripeLastSubscriptionEventCreatedUtc > createdAt))
+            var processed = new SaasStripeWebhookEvent { Id = Guid.NewGuid(), StripeEventId = stripeEvent.Id,
+                Type = stripeEvent.Type, ProcessedAtUtc = DateTime.UtcNow };
+            context.SaasStripeWebhookEvents.Add(processed);
+            try { await context.SaveChangesAsync(token); }
+            catch (DbUpdateException)
             {
-                var current = await new SubscriptionService(await CreateClientAsync(cancellationToken))
-                    .GetAsync(subscriptionId, cancellationToken: cancellationToken);
-                customerId = current.CustomerId ?? customerId;
-                status = current.Status;
-                periodEnd = current.Items?.Data.FirstOrDefault()?.CurrentPeriodEnd;
-                cancelAtPeriodEnd = current.CancelAtPeriodEnd;
-                interval = current.Items?.Data.FirstOrDefault()?.Price?.Recurring?.Interval;
-                deleted = status == "canceled";
+                context.Entry(processed).State = EntityState.Detached;
+                if (await context.SaasStripeWebhookEvents.AnyAsync(row => row.StripeEventId == stripeEvent.Id, token)) return;
+                throw;
             }
-            var nextStatus = deleted ? "canceled" : NullIfBlank(status);
-            var nextCustomer = NullIfBlank(customerId);
-            var nextInterval = NullIfBlank(interval);
-            linked = await context.Enterprise.IgnoreQueryFilters()
-                .Where(row => row.Id == enterprise.Id &&
-                    (row.SaasStripeLastSubscriptionEventCreatedUtc == null || row.SaasStripeLastSubscriptionEventCreatedUtc <= createdAt) &&
-                    (deleted || !(row.SaasStripeSubscriptionId == subscriptionId && row.SaasSubscriptionStatus == "canceled")) &&
-                    (row.SaasStripeSubscriptionId == null || row.SaasStripeSubscriptionId == subscriptionId || !OngoingStatuses.Contains(row.SaasSubscriptionStatus)))
-                .ExecuteUpdateAsync(set => set
-                    .SetProperty(row => row.SaasStripeCustomerId, row => nextCustomer ?? row.SaasStripeCustomerId)
-                    .SetProperty(row => row.SaasStripeSubscriptionId, subscriptionId)
-                    .SetProperty(row => row.SaasSubscriptionStatus, row => nextStatus ?? row.SaasSubscriptionStatus)
-                    .SetProperty(row => row.SaasSubscriptionPeriodEndUtc, row => periodEnd ?? row.SaasSubscriptionPeriodEndUtc)
-                    .SetProperty(row => row.SaasSubscriptionInterval, row => nextInterval ?? row.SaasSubscriptionInterval)
-                    .SetProperty(row => row.SaasSubscriptionCancelAtPeriodEnd, cancelAtPeriodEnd)
-                    .SetProperty(row => row.SaasStripeLastSubscriptionEventCreatedUtc, createdAt), cancellationToken) == 1;
-        }
-        else if (enterprise is not null && (enterprise.SaasStripeLastEventCreatedUtc is null || createdAt >= enterprise.SaasStripeLastEventCreatedUtc))
-        {
-            if (!string.IsNullOrWhiteSpace(subscriptionId))
+
+            var createdAt = stripeEvent.Created;
+            Enterprise? enterprise = null;
+            string? customerId = null;
+            string? subscriptionId = null;
+            string? status = null;
+            DateTime? periodEnd = null;
+            var cancelAtPeriodEnd = false;
+            string? interval = null;
+            var checkoutExpired = false;
+            string? checkoutSessionId = null;
+
+            if (stripeEvent.Data.Object is Session session && session.Mode == "subscription")
+            {
+                customerId = session.CustomerId;
+                subscriptionId = session.SubscriptionId;
+                checkoutSessionId = session.Id;
+                checkoutExpired = stripeEvent.Type == "checkout.session.expired";
+                if (Guid.TryParse(session.ClientReferenceId, out var id))
+                    enterprise = await context.Enterprise.IgnoreQueryFilters().SingleOrDefaultAsync(row => row.Id == id, token);
+            }
+            else if (stripeEvent.Data.Object is Subscription subscription)
+            {
+                customerId = subscription.CustomerId;
+                subscriptionId = subscription.Id;
+                status = subscription.Status;
+                periodEnd = subscription.Items?.Data.FirstOrDefault()?.CurrentPeriodEnd;
+                cancelAtPeriodEnd = subscription.CancelAtPeriodEnd;
+                interval = subscription.Items?.Data.FirstOrDefault()?.Price?.Recurring?.Interval;
+            }
+            if (enterprise is null && !string.IsNullOrWhiteSpace(customerId))
+                enterprise = await context.Enterprise.IgnoreQueryFilters().SingleOrDefaultAsync(row => row.SaasStripeCustomerId == customerId, token);
+            if (checkoutExpired && string.IsNullOrWhiteSpace(enterprise?.SaasStripeSubscriptionId)) status = "incomplete_expired";
+
+            var linked = true;
+            if (enterprise is not null && stripeEvent.Data.Object is Subscription)
+            {
+                var deleted = stripeEvent.Type == "customer.subscription.deleted";
+                if (!deleted && !(enterprise.SaasStripeLastSubscriptionEventCreatedUtc > createdAt))
+                {
+                    var current = await new SubscriptionService(await CreateClientAsync(token))
+                        .GetAsync(subscriptionId, cancellationToken: token);
+                    customerId = current.CustomerId ?? customerId;
+                    status = current.Status;
+                    periodEnd = current.Items?.Data.FirstOrDefault()?.CurrentPeriodEnd;
+                    cancelAtPeriodEnd = current.CancelAtPeriodEnd;
+                    interval = current.Items?.Data.FirstOrDefault()?.Price?.Recurring?.Interval;
+                    deleted = status == "canceled";
+                }
+                var nextStatus = deleted ? "canceled" : NullIfBlank(status);
+                var nextCustomer = NullIfBlank(customerId);
+                var nextInterval = NullIfBlank(interval);
                 linked = await context.Enterprise.IgnoreQueryFilters()
                     .Where(row => row.Id == enterprise.Id &&
+                        (row.SaasStripeLastSubscriptionEventCreatedUtc == null || row.SaasStripeLastSubscriptionEventCreatedUtc <= createdAt) &&
+                        (deleted || !(row.SaasStripeSubscriptionId == subscriptionId && row.SaasSubscriptionStatus == "canceled")) &&
                         (row.SaasStripeSubscriptionId == null || row.SaasStripeSubscriptionId == subscriptionId || !OngoingStatuses.Contains(row.SaasSubscriptionStatus)))
                     .ExecuteUpdateAsync(set => set
+                        .SetProperty(row => row.SaasStripeCustomerId, row => nextCustomer ?? row.SaasStripeCustomerId)
                         .SetProperty(row => row.SaasStripeSubscriptionId, subscriptionId)
-                        .SetProperty(row => row.SaasStripeCheckoutSessionId,
-                            row => row.SaasStripeCheckoutSessionId == checkoutSessionId ? null : row.SaasStripeCheckoutSessionId), cancellationToken) == 1;
-            if (!string.IsNullOrWhiteSpace(customerId)) enterprise.SaasStripeCustomerId = customerId;
-            if (!string.IsNullOrWhiteSpace(status)) enterprise.SaasSubscriptionStatus = status;
-            enterprise.SaasStripeLastEventCreatedUtc = createdAt;
-        }
-
-        if (!linked && enterprise is not null && !string.IsNullOrWhiteSpace(subscriptionId))
-        {
-            var current = await context.Enterprise.IgnoreQueryFilters().AsNoTracking().SingleAsync(row => row.Id == enterprise.Id, cancellationToken);
-            if (current.SaasStripeSubscriptionId != subscriptionId && IsOngoing(current.SaasSubscriptionStatus))
-            {
-                await CancelDuplicateSubscriptionAsync(current, subscriptionId, cancellationToken);
-                if (checkoutSessionId is not null)
-                    await context.Enterprise.IgnoreQueryFilters()
-                        .Where(row => row.Id == enterprise.Id && row.SaasStripeCheckoutSessionId == checkoutSessionId)
-                        .ExecuteUpdateAsync(set => set.SetProperty(row => row.SaasStripeCheckoutSessionId, (string?)null), cancellationToken);
+                        .SetProperty(row => row.SaasSubscriptionStatus, row => nextStatus ?? row.SaasSubscriptionStatus)
+                        .SetProperty(row => row.SaasSubscriptionPeriodEndUtc, row => periodEnd ?? row.SaasSubscriptionPeriodEndUtc)
+                        .SetProperty(row => row.SaasSubscriptionInterval, row => nextInterval ?? row.SaasSubscriptionInterval)
+                        .SetProperty(row => row.SaasSubscriptionCancelAtPeriodEnd, cancelAtPeriodEnd)
+                        .SetProperty(row => row.SaasStripeLastSubscriptionEventCreatedUtc, createdAt), token) == 1;
             }
-        }
+            else if (enterprise is not null && (enterprise.SaasStripeLastEventCreatedUtc is null || createdAt >= enterprise.SaasStripeLastEventCreatedUtc))
+            {
+                if (!string.IsNullOrWhiteSpace(subscriptionId))
+                    linked = await context.Enterprise.IgnoreQueryFilters()
+                        .Where(row => row.Id == enterprise.Id &&
+                            (row.SaasStripeSubscriptionId == null || row.SaasStripeSubscriptionId == subscriptionId || !OngoingStatuses.Contains(row.SaasSubscriptionStatus)))
+                        .ExecuteUpdateAsync(set => set
+                            .SetProperty(row => row.SaasStripeSubscriptionId, subscriptionId)
+                            .SetProperty(row => row.SaasStripeCheckoutSessionId,
+                                row => row.SaasStripeCheckoutSessionId == checkoutSessionId ? null : row.SaasStripeCheckoutSessionId), token) == 1;
+                if (!string.IsNullOrWhiteSpace(customerId)) enterprise.SaasStripeCustomerId = customerId;
+                if (!string.IsNullOrWhiteSpace(status)) enterprise.SaasSubscriptionStatus = status;
+                enterprise.SaasStripeLastEventCreatedUtc = createdAt;
+            }
 
-        await context.SaveChangesAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+            if (!linked && enterprise is not null && !string.IsNullOrWhiteSpace(subscriptionId))
+            {
+                var current = await context.Enterprise.IgnoreQueryFilters().AsNoTracking().SingleAsync(row => row.Id == enterprise.Id, token);
+                if (current.SaasStripeSubscriptionId != subscriptionId && IsOngoing(current.SaasSubscriptionStatus))
+                {
+                    await CancelDuplicateSubscriptionAsync(current, subscriptionId, token);
+                    if (checkoutSessionId is not null)
+                        await context.Enterprise.IgnoreQueryFilters()
+                            .Where(row => row.Id == enterprise.Id && row.SaasStripeCheckoutSessionId == checkoutSessionId)
+                            .ExecuteUpdateAsync(set => set.SetProperty(row => row.SaasStripeCheckoutSessionId, (string?)null), token);
+                }
+            }
+
+            await context.SaveChangesAsync(token);
+            await transaction.CommitAsync(token);
+        }, cancellationToken);
     }
 
     private static async Task<bool> IsEndedAsync(IStripeClient client, string? subscriptionId, CancellationToken cancellationToken) =>
