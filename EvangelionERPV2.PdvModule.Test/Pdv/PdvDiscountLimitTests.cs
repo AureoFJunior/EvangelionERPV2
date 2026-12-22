@@ -25,6 +25,7 @@ namespace EvangelionERPV2.PdvModule.Test
         private readonly Guid _productId = Guid.NewGuid();
         private readonly AppDbContext _context;
         private readonly PdvService _service;
+        private bool _failNextOrder;
 
         public PdvDiscountLimitTests()
         {
@@ -32,7 +33,16 @@ namespace EvangelionERPV2.PdvModule.Test
 
             var orders = new Mock<IOrderService<Order>>();
             orders.Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()))
-                .ReturnsAsync((Order order, bool _, bool _, string? _, Guid? _) => { order.Id = Guid.NewGuid(); return order; });
+                .ReturnsAsync((Order order, bool _, bool _, string? _, Guid? _) =>
+                {
+                    if (_failNextOrder)
+                    {
+                        _failNextOrder = false;
+                        throw new InvalidOperationException("order store unavailable");
+                    }
+                    order.Id = Guid.NewGuid();
+                    return order;
+                });
 
             _service = new PdvService(_context,
                 new Repository<CashSession>(_context),
@@ -204,6 +214,67 @@ namespace EvangelionERPV2.PdvModule.Test
             Assert.NotNull((await _service.SyncSaleAsync(Sale(90m, 10m), _enterpriseId, _userId,
                 Cashier with { MayDiscount = false })).RejectCode);
             Assert.NotNull((await _service.SyncSaleAsync(Sale(90m, 10m), _enterpriseId, _userId)).RejectCode);
+        }
+
+        [Theory]
+        [InlineData(80, 0)]
+        [InlineData(100, 20)]
+        public async Task AnUnfinishedSaleSentAgainWithADifferentDiscount_IsCheckedAgain(double charged, double declared)
+        {
+            await SeedAsync(10);
+            var original = Sale(100m, 0m);
+            await FailBeforeTheOrderAsync(original);
+
+            var changed = Sale((decimal)charged, (decimal)declared);
+            changed.ClientSaleId = original.ClientSaleId;
+
+            Assert.Equal(PdvSaleSyncResultDTO.DiscountApprovalRequired, (await SyncAsync(changed)).RejectCode);
+            var stored = await _context.PdvSale.AsNoTracking().SingleAsync();
+            Assert.Equal((int)EnumPdvSaleStatus.Pending, stored.Status);
+            Assert.Null(stored.OrderId);
+        }
+
+        [Fact]
+        public async Task AnUnfinishedOfflineSaleSentAgainWithALowerPrice_IsListedForReview()
+        {
+            await SeedAsync(10);
+            var original = Sale(100m, 0m);
+            original.SoldOffline = true;
+            await FailBeforeTheOrderAsync(original);
+
+            var changed = Sale(80m, 0m);
+            changed.ClientSaleId = original.ClientSaleId;
+            changed.SoldOffline = true;
+
+            Assert.Equal((int)EnumPdvSaleStatus.Synced, (await SyncAsync(changed)).Status);
+            var flagged = Assert.Single(await _service.GetSalesNeedingReviewAsync(_enterpriseId, null, 50));
+            Assert.Equal(20m, flagged.CatalogDifference);
+        }
+
+        [Fact]
+        public async Task AnUnfinishedSaleSentAgainUnchanged_IsRecordedOnce()
+        {
+            await SeedAsync(10);
+            var sale = Sale(80m, 0m);
+            await ApproveAsync(sale, approval => approval.Amount = 20m);
+            await FailBeforeTheOrderAsync(sale);
+
+            var retried = await SyncAsync(sale);
+            var resent = await SyncAsync(sale);
+
+            Assert.Equal((int)EnumPdvSaleStatus.Synced, retried.Status);
+            Assert.False(retried.WasAlreadyRecorded);
+            Assert.True(resent.WasAlreadyRecorded);
+            var stored = await _context.PdvSale.AsNoTracking().SingleAsync();
+            Assert.Equal(sale.DiscountApproval!.ApprovalId, stored.DiscountApprovalId);
+            Assert.False(stored.NeedsReview);
+        }
+
+        private async Task FailBeforeTheOrderAsync(PdvSaleSyncRequestDTO sale)
+        {
+            _failNextOrder = true;
+            await Assert.ThrowsAsync<InvalidOperationException>(() => SyncAsync(sale));
+            Assert.Equal((int)EnumPdvSaleStatus.Pending, (await _context.PdvSale.AsNoTracking().SingleAsync()).Status);
         }
 
         private Task<PdvSaleSyncResultDTO> SyncAsync(PdvSaleSyncRequestDTO sale) =>

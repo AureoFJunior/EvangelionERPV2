@@ -406,19 +406,10 @@ namespace EvangelionERPV2.PdvModule.Application.Services
             if (payments.Count == 0)
                 throw new ArgumentException("A sale must have at least one payment.");
 
-            var sale = await ClaimAsync(request, items, enterpriseId, userId, authority);
+            var (sale, created) = await ClaimAsync(request, items, enterpriseId, userId, authority);
 
             if (sale == null)
-            {
-                return new PdvSaleSyncResultDTO
-                {
-                    ClientSaleId = request.ClientSaleId,
-                    Status = (int)EnumPdvSaleStatus.Rejected,
-                    RejectCode = PdvSaleSyncResultDTO.DiscountApprovalRequired,
-                    RejectReason = "Desconto acima do limite sem aprovação verificada. "
-                        + "Os preços deste caixa podem estar desatualizados: sincronize e tente de novo."
-                };
-            }
+                return DiscountApprovalRequired(request);
 
             if (sale.Status == (int)EnumPdvSaleStatus.Synced || sale.Status == (int)EnumPdvSaleStatus.Rejected)
                 return Describe(sale, wasAlreadyRecorded: true);
@@ -458,6 +449,21 @@ namespace EvangelionERPV2.PdvModule.Application.Services
             {
                 if (sale.OrderId == null)
                 {
+                    if (!created)
+                    {
+                        var discount = await CheckDiscountAsync(request, items, enterpriseId, authority);
+                        if (!discount.IsAllowed && !IsOffline(request, authority))
+                        {
+                            await ReleaseProcessingClaimAsync(sale.Id);
+                            return DiscountApprovalRequired(request);
+                        }
+
+                        RecordDiscount(sale, request, discount);
+                        sale.UpdatedAt = DateTime.UtcNow;
+                        _saleRepository.Update(sale);
+                        await _saleRepository.CommitAsync();
+                    }
+
                     var externalReference = SaleExternalReference(request.ClientSaleId);
                     var order = await _orderService.GetByExternalReferenceAsync(enterpriseId, externalReference);
 
@@ -548,11 +554,34 @@ namespace EvangelionERPV2.PdvModule.Application.Services
             });
         }
 
+        private static PdvSaleSyncResultDTO DiscountApprovalRequired(PdvSaleSyncRequestDTO request) => new()
+        {
+            ClientSaleId = request.ClientSaleId,
+            Status = (int)EnumPdvSaleStatus.Rejected,
+            RejectCode = PdvSaleSyncResultDTO.DiscountApprovalRequired,
+            RejectReason = "Desconto acima do limite sem aprovação verificada. "
+                + "Os preços deste caixa podem estar desatualizados: sincronize e tente de novo."
+        };
+
+        private static bool IsOffline(PdvSaleSyncRequestDTO request, PdvSaleAuthority? authority) =>
+            request.SoldOffline && authority?.TerminalId != null;
+
+        private static void RecordDiscount(PdvSale sale, PdvSaleSyncRequestDTO request, DiscountCheck discount)
+        {
+            sale.DiscountAmount = request.DiscountAmount;
+            sale.SurchargeAmount = request.SurchargeAmount;
+            sale.DiscountApprovalId = discount.ApprovalId;
+            sale.NeedsReview = !discount.IsAllowed;
+            sale.ReviewLines = discount.IsAllowed ? null : JsonSerializer.Serialize(discount.Lines);
+        }
+
         /// <summary>
         /// Takes the idempotency claim, or hands back the one that already exists. Null when the sale's
         /// discount needs an approval it does not have: nothing is recorded, so it can be sent again.
+        /// A claim that already existed was checked against another request, so an unfinished one is
+        /// checked again before its order is built.
         /// </summary>
-        private async Task<PdvSale?> ClaimAsync(
+        private async Task<(PdvSale? Sale, bool Created)> ClaimAsync(
             PdvSaleSyncRequestDTO request, List<PdvSaleItemRequestDTO> items, Guid enterpriseId, Guid userId,
             PdvSaleAuthority? authority)
         {
@@ -560,14 +589,13 @@ namespace EvangelionERPV2.PdvModule.Application.Services
                 .FirstOrDefaultAsync(sale => sale.EnterpriseId == enterpriseId && sale.ClientSaleId == request.ClientSaleId);
 
             if (existing != null)
-                return existing;
+                return (existing, false);
 
             var session = await RequireSessionAsync(request.ClientSessionId, enterpriseId);
 
             var discount = await CheckDiscountAsync(request, items, enterpriseId, authority);
-            var isOffline = request.SoldOffline && authority?.TerminalId != null;
-            if (!discount.IsAllowed && !isOffline)
-                return null;
+            if (!discount.IsAllowed && !IsOffline(request, authority))
+                return (null, false);
 
             var sale = new PdvSale
             {
@@ -578,22 +606,18 @@ namespace EvangelionERPV2.PdvModule.Application.Services
                 TerminalId = authority?.TerminalId
                     ?? (string.IsNullOrWhiteSpace(request.TerminalId) ? session.TerminalId : request.TerminalId.Trim()),
                 UserId = userId,
-                DiscountAmount = request.DiscountAmount,
-                DiscountApprovalId = discount.ApprovalId,
-                NeedsReview = !discount.IsAllowed,
-                ReviewLines = discount.IsAllowed ? null : JsonSerializer.Serialize(discount.Lines),
-                SurchargeAmount = request.SurchargeAmount,
                 SoldAtLocal = request.SoldAtLocal == default ? DateTime.UtcNow : request.SoldAtLocal,
                 Status = (int)EnumPdvSaleStatus.Pending,
                 CreatedAt = DateTime.UtcNow,
                 IsActive = true
             };
+            RecordDiscount(sale, request, discount);
 
             try
             {
                 await _saleRepository.CreateAsync(sale);
                 await _saleRepository.CommitAsync();
-                return sale;
+                return (sale, true);
             }
             catch (DbUpdateException)
             {
@@ -606,7 +630,7 @@ namespace EvangelionERPV2.PdvModule.Application.Services
                 if (winner == null)
                     throw;
 
-                return winner;
+                return (winner, false);
             }
         }
 
