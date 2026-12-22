@@ -117,8 +117,8 @@ namespace EvangelionERPV2.OrderModule.Test
 
             Order? created = null;
             orderService
-                .Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()))
-                .ReturnsAsync((Order order, bool _, bool _, string? _messageId) =>
+                .Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()))
+                .ReturnsAsync((Order order, bool _, bool _, string? _messageId, Guid? _) =>
                 {
                     order.Id = Guid.NewGuid();
                     created = order;
@@ -161,7 +161,7 @@ namespace EvangelionERPV2.OrderModule.Test
             await Assert.ThrowsAsync<InsertDatabaseException>(
                 () => service.ConvertAsync(quote.Id, EnterpriseId, new ConvertQuoteRequestDTO()));
 
-            orderService.Verify(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()), Times.Never);
+            orderService.Verify(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()), Times.Never);
         }
 
         [Fact]
@@ -172,7 +172,7 @@ namespace EvangelionERPV2.OrderModule.Test
             var (service, _, _, orderService) = BuildSut(products: [product], stored: quote);
 
             orderService
-                .Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()))
+                .Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()))
                 .ThrowsAsync(new CreditLimitExceededException("over the limit"));
 
             await Assert.ThrowsAsync<CreditLimitExceededException>(
@@ -191,8 +191,8 @@ namespace EvangelionERPV2.OrderModule.Test
 
             bool? seen = null;
             orderService
-                .Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()))
-                .ReturnsAsync((Order order, bool allowOverride, bool _, string? _messageId) =>
+                .Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()))
+                .ReturnsAsync((Order order, bool allowOverride, bool _, string? _messageId, Guid? _) =>
                 {
                     order.Id = Guid.NewGuid();
                     seen = allowOverride;
@@ -213,8 +213,8 @@ namespace EvangelionERPV2.OrderModule.Test
             var (service, _, _, orderService) = BuildSut(products: [product], stored: quote, orders: orders);
 
             orderService
-                .Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()))
-                .Returns<Order, bool, bool, string?>(async (order, _, _, _) =>
+                .Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()))
+                .Returns<Order, bool, bool, string?, Guid?>(async (order, _, _, _, _) =>
                 {
                     order.Id = Guid.NewGuid();
                     orders.Add(order);
@@ -228,7 +228,7 @@ namespace EvangelionERPV2.OrderModule.Test
             Assert.Equal($"quote:{quote.Id:N}", durableOrder.ExternalReference);
             Assert.Equal(durableOrder.Id, converted.ConvertedOrderId);
             Assert.Equal((int)EnumQuoteStatus.Converted, converted.Status);
-            orderService.Verify(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()), Times.Once);
+            orderService.Verify(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()), Times.Once);
         }
 
         [Fact]

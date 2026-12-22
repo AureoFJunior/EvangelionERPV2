@@ -143,7 +143,7 @@ namespace EvangelionERPV2.Test.Security
 
             Assert.IsType<UnauthorizedResult>(await Controller().InsertOrder(CreateRequest()));
             _service.Verify(
-                s => s.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()),
+                s => s.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()),
                 Times.Never);
         }
 
@@ -159,8 +159,8 @@ namespace EvangelionERPV2.Test.Security
             MembershipIsGood();
 
             bool? forwarded = null;
-            _service.Setup(s => s.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()))
-                .Callback((Order _, bool allowOverride, bool _, string? _) => forwarded = allowOverride)
+            _service.Setup(s => s.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()))
+                .Callback((Order _, bool allowOverride, bool _, string? _, Guid? _) => forwarded = allowOverride)
                 .ReturnsAsync(NewOrder());
 
             Assert.IsType<OkObjectResult>(await Controller(canReadCost: canOverride).InsertOrder(CreateRequest()));
@@ -176,7 +176,7 @@ namespace EvangelionERPV2.Test.Security
         public async Task InsertOrder_WhenTheDatabaseRefuses_DoesNotEchoTheInnerDetail()
         {
             MembershipIsGood();
-            _service.Setup(s => s.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()))
+            _service.Setup(s => s.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()))
                 .ThrowsAsync(new InsertDatabaseException(
                     "outer", new Exception("Violation of FK constraint 'FK_Order_Secret'")));
 
@@ -199,8 +199,8 @@ namespace EvangelionERPV2.Test.Security
             EnterpriseIsActive(originalEnterprise);
 
             Order? created = null;
-            _service.Setup(s => s.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()))
-                .Callback((Order order, bool _, bool _, string? _) => created = order)
+            _service.Setup(s => s.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()))
+                .Callback((Order order, bool _, bool _, string? _, Guid? _) => created = order)
                 .ReturnsAsync(NewOrder());
 
             var result = await Controller().InsertQueuedOrder(new CreateQueuedOrderRequestDTO
@@ -231,7 +231,7 @@ namespace EvangelionERPV2.Test.Security
 
             Assert.IsType<BadRequestObjectResult>(result);
             _service.Verify(
-                s => s.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()),
+                s => s.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()),
                 Times.Never);
         }
 

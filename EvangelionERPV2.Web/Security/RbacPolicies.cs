@@ -75,6 +75,7 @@ namespace EvangelionERPV2.Web.Security
             Orders.Update,
             Orders.Refund,
             Orders.Delete,
+            Orders.OverridePrice,
 
             PayableBills.Read,
             PayableBills.Create,
@@ -332,6 +333,7 @@ namespace EvangelionERPV2.Web.Security
             public const string Update = "rbac:orders.update";
             public const string Refund = "rbac:orders.refund";
             public const string Delete = "rbac:orders.delete";
+            public const string OverridePrice = "rbac:orders.price.override";
         }
 
         public static class PayableBills

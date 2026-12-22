@@ -257,7 +257,7 @@ namespace EvangelionERPV2.StorefrontModule.Test
 
             var created = await Service().CreateAsync(Request(99m, StorefrontPaymentMethod.Card, null, (mug.Id, 1)));
             Assert.Null(await Service(simulate: false).SimulateAsync(created.Checkout!.Id, StorefrontSimulatedOutcome.Approve));
-            _database.Orders.Verify(o => o.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()), Moq.Times.Never);
+            _database.Orders.Verify(o => o.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()), Moq.Times.Never);
         }
 
         #endregion

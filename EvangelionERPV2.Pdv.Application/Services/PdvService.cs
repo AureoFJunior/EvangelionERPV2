@@ -8,6 +8,7 @@ using EvangelionERPV2.Shared.Entities;
 using EvangelionERPV2.Shared.Enums;
 using EvangelionERPV2.Shared.Exceptions;
 using EvangelionERPV2.Shared.Repositories;
+using EvangelionERPV2.Shared.Utils;
 using Microsoft.EntityFrameworkCore;
 using Serilog;
 
@@ -663,11 +664,10 @@ namespace EvangelionERPV2.PdvModule.Application.Services
             return new DiscountCheck(isCovered, isCovered ? claimedApproval.ApprovalId : null, lines);
         }
 
-        /// <summary>Each line rounds to the cent before the sum, as the till rounds it.</summary>
         private static decimal CatalogDifference(IEnumerable<PdvReviewLineDTO> lines) =>
-            lines.Sum(line => Math.Max(0m, RoundMoney(line.CatalogPrice * line.Quantity) - RoundMoney(line.ChargedPrice * line.Quantity)));
+            lines.Sum(line => CatalogPrice.Shortfall(line.CatalogPrice, line.ChargedPrice, line.Quantity));
 
-        private static decimal RoundMoney(decimal value) => decimal.Round(value, 2, MidpointRounding.AwayFromZero);
+        private static decimal RoundMoney(decimal value) => CatalogPrice.RoundMoney(value);
 
         private sealed record DiscountCheck(bool IsAllowed, Guid? ApprovalId, List<PdvReviewLineDTO> Lines);
 

@@ -146,6 +146,7 @@ namespace EvangelionERPV2.Web.Security
             RbacPermissions.Opportunities.Recompute,
 
             RbacPermissions.Orders.Delete,
+            RbacPermissions.Orders.OverridePrice,
 
             RbacPermissions.Storefront.Manage,
         ];

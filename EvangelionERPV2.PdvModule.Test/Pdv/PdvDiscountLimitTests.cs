@@ -31,8 +31,8 @@ namespace EvangelionERPV2.PdvModule.Test
             _context = _database.CreateContext();
 
             var orders = new Mock<IOrderService<Order>>();
-            orders.Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()))
-                .ReturnsAsync((Order order, bool _, bool _, string? _) => { order.Id = Guid.NewGuid(); return order; });
+            orders.Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()))
+                .ReturnsAsync((Order order, bool _, bool _, string? _, Guid? _) => { order.Id = Guid.NewGuid(); return order; });
 
             _service = new PdvService(_context,
                 new Repository<CashSession>(_context),

@@ -74,7 +74,7 @@ namespace EvangelionERPV2.OrderModule.Application.Services
         /// lose the revenue without restoring the stock. Defaulted so no existing caller changes,
         /// exactly like <paramref name="allowCreditOverride"/>.
         /// </param>
-        public async Task<Order> CreateAsync(Order order, bool allowCreditOverride = false, bool allowNegativeStock = false, string? messageId = null)
+        public async Task<Order> CreateAsync(Order order, bool allowCreditOverride = false, bool allowNegativeStock = false, string? messageId = null, Guid? belowCatalogApproverId = null)
         {
             try
             {
@@ -100,7 +100,7 @@ namespace EvangelionERPV2.OrderModule.Application.Services
                     VerifyValidValues(ref order);
                     await AssertPeriodOpenAsync(order.EnterpriseId ?? Guid.Empty, order.PaymentScheduledDate, "This order");
                     await AssertWithinCreditLimitAsync(order, allowCreditOverride);
-                    await ValidateOrderProductsAsync(order);
+                    await ValidateOrderProductsAsync(order, belowCatalogApproverId);
 
                     await _orderRepository.CreateAsync(order);
                     await _orderedProductRepository.CreateRangeAsync(order.OrderedProduct ?? Enumerable.Empty<OrderedProduct>());
@@ -120,6 +120,10 @@ namespace EvangelionERPV2.OrderModule.Application.Services
                 throw;
             }
             catch (CreditLimitExceededException)
+            {
+                throw;
+            }
+            catch (PriceBelowCatalogException)
             {
                 throw;
             }
@@ -678,6 +682,7 @@ namespace EvangelionERPV2.OrderModule.Application.Services
                 CustomerId = order.CustomerId ?? Guid.Empty,
                 PaymentScheduledDate = order.PaymentScheduledDate,
                 Status = order.Status,
+                BelowCatalogApprovedByUserId = order.BelowCatalogApprovedByUserId,
                 Items = (order.OrderedProduct ?? Enumerable.Empty<OrderedProduct>())
                     .Select(item => new OrderLineItemRequestDTO
                     {
@@ -767,7 +772,10 @@ namespace EvangelionERPV2.OrderModule.Application.Services
                 || status == (int)EnumOrderStatus.Finished;
         }
 
-        private async Task ValidateOrderProductsAsync(Order order)
+        public Task AssertCatalogPricesAsync(Order order, Guid? belowCatalogApproverId) =>
+            ValidateOrderProductsAsync(order, belowCatalogApproverId);
+
+        private async Task ValidateOrderProductsAsync(Order order, Guid? belowCatalogApproverId)
         {
             var orderEnterpriseId = order.EnterpriseId ?? Guid.Empty;
             if (orderEnterpriseId == Guid.Empty)
@@ -790,6 +798,32 @@ namespace EvangelionERPV2.OrderModule.Application.Services
                 throw new InsertDatabaseException("Some products were not found in enterprise inventory.");
 
             SnapshotLineCosts(order, products);
+            CheckCatalogPrices(order, products, belowCatalogApproverId);
+        }
+
+        /// <summary>
+        /// A back-office line below the catalog needs orders.price.override, and the order records who
+        /// held it. The catalog is <see cref="Product.DefaultValue"/>, which already is the promotional
+        /// price while a promotion runs. Above the catalog is always allowed. The till and the storefront
+        /// price on the server under their own rules, so their channels are not checked here.
+        /// </summary>
+        private static void CheckCatalogPrices(Order order, IEnumerable<Product> products, Guid? belowCatalogApproverId)
+        {
+            order.BelowCatalogApprovedByUserId = null;
+            if (order.Channel != (int)EnumOrderChannel.Erp)
+                return;
+
+            var catalog = products.ToDictionary(x => x.Id, x => x.DefaultValue);
+            var isBelow = (order.OrderedProduct ?? Enumerable.Empty<OrderedProduct>()).Any(line =>
+                catalog.TryGetValue(line.ProductId, out var price) && CatalogPrice.Shortfall(price, line.Value, line.Quantity) > 0);
+
+            if (!isBelow)
+                return;
+
+            if (belowCatalogApproverId is not { } approver || approver == Guid.Empty)
+                throw new PriceBelowCatalogException("A price below the catalog price needs a manager's approval.");
+
+            order.BelowCatalogApprovedByUserId = approver;
         }
 
         /// <summary>

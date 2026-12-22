@@ -17,8 +17,8 @@ namespace EvangelionERPV2.StorefrontModule.Test
         {
             var mock = new Mock<IOrderService<Order>>();
 
-            mock.Setup(s => s.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()))
-                .Returns(async (Order order, bool _, bool allowNegativeStock, string? _) =>
+            mock.Setup(s => s.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()))
+                .Returns(async (Order order, bool _, bool allowNegativeStock, string? _, Guid? _) =>
                 {
                     using var context = database.CreateContext();
                     database.CreateCalls++;

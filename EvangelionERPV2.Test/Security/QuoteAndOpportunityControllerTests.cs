@@ -187,8 +187,8 @@ namespace EvangelionERPV2.Test.Security
             bool? forwarded = null;
 
             _service.Setup(s => s.ConvertAsync(
-                    quote.Id, _enterpriseId, It.IsAny<ConvertQuoteRequestDTO>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
-                .Callback((Guid _, Guid _, ConvertQuoteRequestDTO _, bool allowOverride, CancellationToken _) =>
+                    quote.Id, _enterpriseId, It.IsAny<ConvertQuoteRequestDTO>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<Guid?>()))
+                .Callback((Guid _, Guid _, ConvertQuoteRequestDTO _, bool allowOverride, CancellationToken _, Guid? _) =>
                     forwarded = allowOverride)
                 .ReturnsAsync(quote);
 
@@ -201,7 +201,7 @@ namespace EvangelionERPV2.Test.Security
         {
             var id = Guid.NewGuid();
             _service.Setup(s => s.ConvertAsync(
-                    id, _enterpriseId, It.IsAny<ConvertQuoteRequestDTO>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+                    id, _enterpriseId, It.IsAny<ConvertQuoteRequestDTO>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<Guid?>()))
                 .ThrowsAsync(new InsertDatabaseException("Customer credit limit exceeded."));
 
             Assert.IsType<BadRequestObjectResult>(await Controller().ConvertQuote(id, new ConvertQuoteRequestDTO()));

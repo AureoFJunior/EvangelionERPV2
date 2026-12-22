@@ -41,6 +41,7 @@ namespace EvangelionERPV2.Shared.DTOs
 
         public DateTime? ShippedAt { get; set; } = null;
         public DateTime? DeliveredAt { get; set; } = null;
+        public Guid? BelowCatalogApprovedByUserId { get; set; } = null;
     }
 
     public sealed class OrderDeliveryAddressDTO

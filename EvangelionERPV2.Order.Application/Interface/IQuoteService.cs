@@ -23,7 +23,7 @@ namespace EvangelionERPV2.OrderModule.Application.Interface
         /// Passed straight through to order creation: converting a quote is creating an order, so
         /// the customer's credit limit applies exactly as it would to a typed one.
         /// </param>
-        Task<Quote> ConvertAsync(Guid id, Guid enterpriseId, ConvertQuoteRequestDTO request, bool allowCreditOverride = false, CancellationToken cancellation = default);
+        Task<Quote> ConvertAsync(Guid id, Guid enterpriseId, ConvertQuoteRequestDTO request, bool allowCreditOverride = false, CancellationToken cancellation = default, Guid? belowCatalogApproverId = null);
         Task<Quote> DeleteAsync(Guid id, Guid enterpriseId, CancellationToken cancellation = default);
     }
 }

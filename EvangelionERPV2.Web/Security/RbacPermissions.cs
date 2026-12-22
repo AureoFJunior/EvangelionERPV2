@@ -82,6 +82,7 @@ namespace EvangelionERPV2.Web.Security
             Orders.Update,
             Orders.Refund,
             Orders.Delete,
+            Orders.OverridePrice,
 
             PayableBills.Read,
             PayableBills.Create,
@@ -326,6 +327,9 @@ namespace EvangelionERPV2.Web.Security
             public const string Update = "orders.update";
             public const string Refund = "orders.refund";
             public const string Delete = "orders.delete";
+
+            /// <summary>Price a back-office order line below the catalog. The order records who did.</summary>
+            public const string OverridePrice = "orders.price.override";
         }
 
         public static class PayableBills

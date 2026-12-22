@@ -172,7 +172,8 @@ namespace EvangelionERPV2.OrderModule.Application.Services
             Guid enterpriseId,
             ConvertQuoteRequestDTO request,
             bool allowCreditOverride = false,
-            CancellationToken cancellation = default)
+            CancellationToken cancellation = default,
+            Guid? belowCatalogApproverId = null)
         {
             var externalReference = QuoteExternalReference(id);
             var recovered = await TryRecoverConversionAsync(id, enterpriseId, externalReference);
@@ -202,7 +203,7 @@ namespace EvangelionERPV2.OrderModule.Application.Services
             Order createdOrder;
             try
             {
-                createdOrder = await _orderService.CreateAsync(order, allowCreditOverride);
+                createdOrder = await _orderService.CreateAsync(order, allowCreditOverride, belowCatalogApproverId: belowCatalogApproverId);
             }
             catch
             {

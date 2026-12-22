@@ -38,8 +38,8 @@ namespace EvangelionERPV2.PdvModule.Test
                     .FirstOrDefault(order => order.EnterpriseId == enterpriseId
                                              && order.ExternalReference == externalReference));
 
-            mock.Setup(service => service.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()))
-                .Returns<Order, bool, bool, string?>(async (order, _, _, _) =>
+            mock.Setup(service => service.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()))
+                .Returns<Order, bool, bool, string?, Guid?>(async (order, _, _, _, _) =>
                 {
                     order.Id = Guid.NewGuid();
                     order.TotalValue = (order.OrderedProduct ?? [])
@@ -133,7 +133,7 @@ namespace EvangelionERPV2.PdvModule.Test
             var second = await service.SyncSaleAsync(request, _enterpriseId, _userId);
             var third = await service.SyncSaleAsync(request, _enterpriseId, _userId);
 
-            orderService.Verify(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()), Times.Once);
+            orderService.Verify(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()), Times.Once);
 
             Assert.Equal((int)EnumPdvSaleStatus.Synced, first.Status);
             Assert.False(first.WasAlreadyRecorded);
@@ -174,7 +174,7 @@ namespace EvangelionERPV2.PdvModule.Test
 
             Assert.True(result.WasAlreadyRecorded);
             Assert.Equal((int)EnumPdvSaleStatus.Processing, result.Status);
-            orderService.Verify(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()), Times.Never);
+            orderService.Verify(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()), Times.Never);
         }
 
         [Fact]
@@ -195,7 +195,7 @@ namespace EvangelionERPV2.PdvModule.Test
             Assert.Equal((int)EnumPdvSaleStatus.Rejected, result.Status);
             Assert.Null(result.OrderId);
             Assert.Contains("50", result.RejectReason);
-            orderService.Verify(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()), Times.Never);
+            orderService.Verify(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()), Times.Never);
         }
 
         [Fact]
@@ -223,7 +223,7 @@ namespace EvangelionERPV2.PdvModule.Test
             var context = _database.CreateContext();
             var orderService = OrderServiceStub(context);
 
-            orderService.Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()))
+            orderService.Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()))
                 .ThrowsAsync(new PeriodClosedException("O período está fechado."));
 
             var service = CreateService(context, orderService);
@@ -242,7 +242,7 @@ namespace EvangelionERPV2.PdvModule.Test
             var context = _database.CreateContext();
             var orderService = OrderServiceStub(context);
 
-            orderService.Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()))
+            orderService.Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()))
                 .ThrowsAsync(new InsertDatabaseException("boom"));
 
             var service = CreateService(context, orderService);
@@ -291,7 +291,7 @@ namespace EvangelionERPV2.PdvModule.Test
             Assert.Equal((int)EnumPdvSaleStatus.Synced, resumed.Status);
             Assert.Equal(interrupted.OrderId, resumed.OrderId);
 
-            orderService.Verify(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()), Times.Once);
+            orderService.Verify(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()), Times.Once);
             Assert.Equal(1, await retryContext.Order.CountAsync());
             Assert.Equal(1, await retryContext.PdvSalePayment.CountAsync(payment => payment.PdvSaleId == interrupted.Id));
 
@@ -306,8 +306,8 @@ namespace EvangelionERPV2.PdvModule.Test
             var orderService = OrderServiceStub(context);
             var createCalls = 0;
 
-            orderService.Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()))
-                .Returns<Order, bool, bool, string?>(async (order, _, _, _) =>
+            orderService.Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()))
+                .Returns<Order, bool, bool, string?, Guid?>(async (order, _, _, _, _) =>
                 {
                     createCalls++;
                     order.Id = Guid.NewGuid();
@@ -362,7 +362,7 @@ namespace EvangelionERPV2.PdvModule.Test
             var result = await service.SyncSaleAsync(request, _enterpriseId, _userId);
 
             Assert.Equal((int)EnumPdvSaleStatus.Synced, result.Status);
-            orderService.Verify(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()), Times.Once);
+            orderService.Verify(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()), Times.Once);
         }
 
         [Fact]
