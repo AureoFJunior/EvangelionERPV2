@@ -18,7 +18,7 @@ namespace EvangelionERPV2.Test.Security
     public class PdvApprovalServiceTests
     {
         private const string Pin = "482913";
-        private static readonly RSA Rsa = RSA.Create(3072);
+        private static readonly RSA Rsa = RSA.Create(4096);
 
         private readonly Guid _enterpriseId = Guid.NewGuid();
         private readonly PdvTerminal _terminal;
@@ -215,6 +215,29 @@ namespace EvangelionERPV2.Test.Security
             _supervisor.AccessLevel = (short)EnumAccessLevel.Supervisor;
             _supervisor.EnterpriseId = Guid.NewGuid();
             Assert.False((await Service().VerifyPinAsync(Claim(), Pin)).Approval.Succeeded);
+        }
+
+        [Fact]
+        public async Task AKeySmallerThan4096Bits_IsRefused_AndProofsStayUnverified()
+        {
+            using var small = RSA.Create(3072);
+            using var key = ApprovalKey(small);
+            var claim = Claim();
+            var proof = Convert.ToBase64String(small.Encrypt(Serialize(Proof(claim, Pin)), RSAEncryptionPadding.OaepSHA256));
+
+            Assert.Null(key.PublicKey);
+            var (approval, _) = await Service(key).VerifyProofAsync(claim, proof);
+            Assert.Equal((int)EnumPdvApprovalOutcome.Unverified, approval.Outcome);
+        }
+
+        [Fact]
+        public async Task AProofLongerThanTheKeyAllows_StaysUnverified()
+        {
+            var claim = Claim();
+            var (approval, _) = await Service().VerifyProofAsync(claim, Seal(claim) + "AAAA");
+
+            Assert.Equal((int)EnumPdvApprovalOutcome.Unverified, approval.Outcome);
+            Assert.Empty(_attempts.Counts);
         }
 
         [Fact]

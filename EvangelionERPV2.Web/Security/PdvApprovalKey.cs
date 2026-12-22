@@ -24,8 +24,8 @@ namespace EvangelionERPV2.Web.Security
     /// </summary>
     public sealed class PdvApprovalKey : IDisposable
     {
-        /// <summary>The smallest key whose OAEP-SHA256 block fits a proof.</summary>
-        private const int MinKeySizeInBits = 3072;
+        /// <summary>The smallest key whose OAEP-SHA256 block fits the largest proof.</summary>
+        private const int MinKeySizeInBits = 4096;
 
         private static readonly JsonSerializerOptions ProofJson = new(JsonSerializerDefaults.Web);
 
@@ -47,6 +47,12 @@ namespace EvangelionERPV2.Web.Security
             if (string.IsNullOrWhiteSpace(proof) || _key.Value is not { } key)
                 return null;
 
+            if (proof.Length > MaxProofLength(key))
+            {
+                Log.Logger.Warning("PDV approval proof is longer than the approval key allows. Length={Length}", proof.Length);
+                return null;
+            }
+
             try
             {
                 var plain = key.Decrypt(Convert.FromBase64String(proof), RSAEncryptionPadding.OaepSHA256);
@@ -59,6 +65,8 @@ namespace EvangelionERPV2.Web.Security
             }
         }
 
+        private static int MaxProofLength(RSA key) => (key.KeySize / 8 + 2) / 3 * 4;
+
         private static RSA? Load(string pkcs8)
         {
             if (string.IsNullOrWhiteSpace(pkcs8))
@@ -68,7 +76,14 @@ namespace EvangelionERPV2.Web.Security
             key.ImportPkcs8PrivateKey(Convert.FromBase64String(pkcs8), out _);
 
             if (key.KeySize < MinKeySizeInBits)
-                throw new InvalidOperationException($"Pdv:ApprovalPrivateKey must be an RSA key of at least {MinKeySizeInBits} bits.");
+            {
+                Log.Logger.Error(
+                    "Configuration error: Pdv:ApprovalPrivateKey is a {KeySize}-bit RSA key but at least {MinKeySize} bits are required. "
+                    + "Offline approvals stay unverified until it is replaced.",
+                    key.KeySize, MinKeySizeInBits);
+                key.Dispose();
+                return null;
+            }
 
             return key;
         }
