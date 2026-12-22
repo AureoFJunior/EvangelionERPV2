@@ -101,6 +101,20 @@ namespace EvangelionERPV2.NFeModule.Test
         }
 
         [Fact]
+        public async Task Import_WhoseSupplierUnitIsReplayed_RecordsTheSupplierAndEachBillOnce()
+        {
+            var product = BuildProduct("Plugsuit", ean: "7891234567895");
+            var (service, bills, suppliers, _) = BuildSut(products: [product], replayed: true);
+
+            var result = await service.ImportAsync(EnterpriseId, BuildInstalmentNota());
+
+            Assert.Single(suppliers);
+            Assert.Equal(3, bills.Count);
+            Assert.Equal(3, result.PayableBillIds.Count);
+            Assert.All(result.PayableBillIds, id => Assert.Contains(bills, bill => bill.Id == id));
+        }
+
+        [Fact]
         public async Task Import_RefusesANotaIssuedToAnotherEnterprise_BeforeChangingAnything()
         {
             var product = BuildProduct("Plugsuit", ean: "7891234567895");
@@ -500,7 +514,7 @@ namespace EvangelionERPV2.NFeModule.Test
             List<PayableBill> Bills,
             List<Supplier> Suppliers,
             Mock<IPayableBillService> PayableBillService)
-            BuildSut(List<Product>? products = null, List<Supplier>? suppliers = null)
+            BuildSut(List<Product>? products = null, List<Supplier>? suppliers = null, bool replayed = false)
         {
             var billStore = new List<PayableBill>();
             var supplierStore = suppliers ?? [];
@@ -527,9 +541,34 @@ namespace EvangelionERPV2.NFeModule.Test
                     IsActive = true
                 });
 
+            var supplierRepository = Repo(supplierStore, throwsWhenEmpty: true);
+            if (replayed)
+            {
+                async Task<T> TwiceAsync<T>(Func<Task<T>> operation)
+                {
+                    var supplierSnapshot = supplierStore.ToList();
+                    var billSnapshot = billStore.ToList();
+                    await operation();
+
+                    supplierStore.Clear();
+                    supplierStore.AddRange(supplierSnapshot);
+                    billStore.Clear();
+                    billStore.AddRange(billSnapshot);
+                    return await operation();
+                }
+
+                supplierRepository
+                    .Setup(x => x.ExecuteInTransactionAsync(It.IsAny<Func<Task<PayableBill>>>(), It.IsAny<CancellationToken>()))
+                    .Returns((Func<Task<PayableBill>> operation, CancellationToken _) => TwiceAsync(operation));
+                supplierRepository
+                    .Setup(x => x.ExecuteInTransactionAsync(It.IsAny<Func<Task>>(), It.IsAny<CancellationToken>()))
+                    .Returns((Func<Task> operation, CancellationToken _) =>
+                        TwiceAsync(async () => { await operation(); return true; }));
+            }
+
             var service = new SupplierNFeImportService(
                 Repo(billStore).Object,
-                Repo(supplierStore, throwsWhenEmpty: true).Object,
+                supplierRepository.Object,
                 Repo(productStore).Object,
                 payableBillService.Object,
                 fiscalSettingsService.Object);
@@ -589,6 +628,23 @@ namespace EvangelionERPV2.NFeModule.Test
                     try
                     {
                         await operation();
+                    }
+                    catch
+                    {
+                        records.Clear();
+                        records.AddRange(snapshot);
+                        throw;
+                    }
+                });
+
+            repo.Setup(x => x.ExecuteInTransactionAsync(It.IsAny<Func<Task<PayableBill>>>(), It.IsAny<CancellationToken>()))
+                .Returns(async (Func<Task<PayableBill>> operation, CancellationToken _) =>
+                {
+                    var snapshot = records.ToList();
+
+                    try
+                    {
+                        return await operation();
                     }
                     catch
                     {

@@ -146,6 +146,10 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
 
                 await _accrualRepository.ExecuteInTransactionAsync(async () =>
                 {
+                    accrual = await LoadAsync(accrualId, enterpriseId);
+                    if (days > accrual.RemainingDays)
+                        throw new InsertDatabaseException($"Only {accrual.RemainingDays} day(s) remain on this período aquisitivo.");
+
                     await _absenceRepository.CreateAsync(new EmployeeAbsence
                     {
                         Id = Guid.NewGuid(),

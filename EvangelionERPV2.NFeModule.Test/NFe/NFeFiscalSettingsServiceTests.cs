@@ -94,6 +94,27 @@ namespace EvangelionERPV2.NFeModule.Test.NFe
         }
 
         [Fact]
+        public async Task UpsertSettingsAsync_WhenTheUnitIsReplayed_StillCreatesTheRow()
+        {
+            var enterpriseId = Guid.NewGuid();
+            var (sut, stores) = BuildSut();
+            stores.settingsRepo
+                .Setup(x => x.ExecuteInTransactionAsync(It.IsAny<Func<Task>>(), It.IsAny<CancellationToken>()))
+                .Returns(async (Func<Task> operation, CancellationToken _) =>
+                {
+                    var snapshot = stores.settings.ToList();
+                    await operation();
+                    stores.settings.Clear();
+                    stores.settings.AddRange(snapshot);
+                    await operation();
+                });
+
+            await sut.UpsertSettingsAsync(enterpriseId, BuildValidSettings(enterpriseId));
+
+            Assert.Single(stores.settings, x => x.EnterpriseId == enterpriseId);
+        }
+
+        [Fact]
         public async Task UpsertSettingsAsync_WhenRowExists_ShouldUpdateInPlace()
         {
             var enterpriseId = Guid.NewGuid();

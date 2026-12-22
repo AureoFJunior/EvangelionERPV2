@@ -53,6 +53,7 @@ namespace EvangelionERPV2.ProductModule.Application.Services
                 var productsToInvalidate = new HashSet<Guid>();
                 var includedProduct = await _productRepository.ExecuteInTransactionAsync(async () =>
                 {
+                    product.Product.StorageQuantity = 0;
                     var family = await EnsureVariantGroupIsValidAsync(product.Product);
                     if (family != null)
                     {
@@ -133,6 +134,7 @@ namespace EvangelionERPV2.ProductModule.Application.Services
             try
             {
                 var productsToInvalidate = new HashSet<Guid> { product.Id };
+                var requestedQuantity = product.StorageQuantity;
                 var updatedProduct = await _productRepository.ExecuteInTransactionAsync(async () =>
                 {
                     Product existentProduct = _productRepository is IProductRepository<Product> products
@@ -142,7 +144,6 @@ namespace EvangelionERPV2.ProductModule.Application.Services
                     if (existentProduct == null)
                         throw new NotFoundDatabaseException($"{nameof(Product)} was not found in database.");
 
-                    var requestedQuantity = product.StorageQuantity;
                     var stockDelta = requestedQuantity - existentProduct.StorageQuantity;
                     product.StorageQuantity = existentProduct.StorageQuantity;
 

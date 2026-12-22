@@ -106,20 +106,11 @@ namespace EvangelionERPV2.EmployeeModule.Test
         }
 
         [Fact]
-        public async Task CreateAsync_WhenPictureUploadFails_RollsBackTheEmployeeTransaction()
+        public async Task CreateAsync_WhenPictureUploadFails_SavesNoEmployee()
         {
             var employee = BuildEmployee();
             var s3Client = AttachS3Mock();
 
-            _employeeRepository
-                .Setup(r => r.CreateAsync(It.IsAny<Employee>()))
-                .ReturnsAsync((Employee entity) => entity);
-            _employeeRepository
-                .Setup(r => r.CommitAsync(It.IsAny<CancellationToken>()))
-                .Returns(Task.CompletedTask);
-            _employeeRepository
-                .Setup(r => r.GetById(It.IsAny<Guid>()))
-                .Returns((Employee entity) => entity);
             s3Client
                 .Setup(s => s.PutObjectAsync(It.IsAny<PutObjectRequest>(), It.IsAny<CancellationToken>()))
                 .ThrowsAsync(new AmazonS3Exception("unavailable"));
@@ -127,9 +118,66 @@ namespace EvangelionERPV2.EmployeeModule.Test
             await Assert.ThrowsAsync<InsertDatabaseException>(() =>
                 _service.CreateAsync(employee, Convert.ToBase64String([1, 2, 3])));
 
-            _employeeRepository.Verify(r => r.ExecuteInTransactionAsync(
-                It.IsAny<Func<Task<Employee>>>(),
+            _employeeRepository.Verify(r => r.CreateAsync(It.IsAny<Employee>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task CreateAsync_WhenTheSaveFailsAfterUpload_DeletesTheUploadedPicture()
+        {
+            var employee = BuildEmployee();
+            var s3Client = AttachS3Mock();
+            string? uploadedKey = null;
+
+            s3Client
+                .Setup(s => s.PutObjectAsync(It.IsAny<PutObjectRequest>(), It.IsAny<CancellationToken>()))
+                .Callback((PutObjectRequest request, CancellationToken _) => uploadedKey = request.Key)
+                .ReturnsAsync(new PutObjectResponse());
+            s3Client
+                .Setup(s => s.DeleteObjectAsync(It.IsAny<DeleteObjectRequest>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new DeleteObjectResponse());
+            _employeeRepository
+                .Setup(r => r.CreateAsync(It.IsAny<Employee>()))
+                .ReturnsAsync((Employee entity) => entity);
+            _employeeRepository
+                .Setup(r => r.CommitAsync(It.IsAny<CancellationToken>()))
+                .ThrowsAsync(new InvalidOperationException("commit failed"));
+
+            await Assert.ThrowsAsync<InsertDatabaseException>(() =>
+                _service.CreateAsync(employee, Convert.ToBase64String([1, 2, 3])));
+
+            s3Client.Verify(s => s.DeleteObjectAsync(
+                It.Is<DeleteObjectRequest>(r => uploadedKey != null && r.Key == uploadedKey),
                 It.IsAny<CancellationToken>()), Times.Once);
+        }
+
+        [Fact]
+        public async Task CreateAsync_WhenTheUnitIsReplayed_UploadsThePictureOnce()
+        {
+            var employee = BuildEmployee();
+            var s3Client = AttachS3Mock();
+            var saved = 0;
+
+            s3Client
+                .Setup(s => s.PutObjectAsync(It.IsAny<PutObjectRequest>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new PutObjectResponse());
+            _employeeRepository
+                .Setup(r => r.ExecuteInTransactionAsync(It.IsAny<Func<Task<Employee>>>(), It.IsAny<CancellationToken>()))
+                .Returns(async (Func<Task<Employee>> operation, CancellationToken _) =>
+                {
+                    await operation();
+                    return await operation();
+                });
+            _employeeRepository
+                .Setup(r => r.CreateAsync(It.IsAny<Employee>()))
+                .ReturnsAsync((Employee entity) => { saved++; return entity; });
+            _employeeRepository
+                .Setup(r => r.CommitAsync(It.IsAny<CancellationToken>()))
+                .Returns(Task.CompletedTask);
+
+            await _service.CreateAsync(employee, Convert.ToBase64String([1, 2, 3]));
+
+            Assert.Equal(2, saved);
+            s3Client.Verify(s => s.PutObjectAsync(It.IsAny<PutObjectRequest>(), It.IsAny<CancellationToken>()), Times.Once);
         }
 
         [Fact]

@@ -80,6 +80,21 @@ namespace EvangelionERPV2.UserModule.Test.User
         }
 
         [Fact]
+        public async Task Rotate_WhenTheUnitIsReplayedAfterItLanded_HandsOutNoTokenForTheRevokedSession()
+        {
+            Issue("old-token");
+            _repository.Setup(r => r.ExecuteInTransactionAsync(It.IsAny<Func<Task>>(), It.IsAny<CancellationToken>()))
+                .Returns(async (Func<Task> op, CancellationToken _) =>
+                {
+                    await op();
+                    await op();
+                });
+
+            Assert.Null(await _service.RotateRefreshTokenAsync("old-token"));
+            Assert.Empty(Active);
+        }
+
+        [Fact]
         public async Task Rotate_TheSameTokenTwice_FailsTheSecondTimeAndRevokesTheSession()
         {
             Issue("old-token");

@@ -134,6 +134,28 @@ namespace EvangelionERPV2.AiModule.Test.Ai
         }
 
         [Fact]
+        public async Task Confirm_WhenTheClaimIsReplayedAfterItLanded_DoesNotRunTheTool()
+        {
+            var ran = false;
+            var tool = WriteTool("criar_cliente", "customers.create", () => ran = true);
+            var action = PendingAction(tool.Name);
+            var (service, actions) = BuildService(action, tool);
+            var units = 0;
+            actions.Setup(x => x.ExecuteInTransactionAsync(It.IsAny<Func<Task>>(), It.IsAny<CancellationToken>()))
+                .Returns(async (Func<Task> operation, CancellationToken _) =>
+                {
+                    await operation();
+                    if (units++ == 0)
+                        await operation();
+                });
+
+            var outcome = await service.ConfirmAsync(action.Id, Granted("customers.create"), Context);
+
+            Assert.False(outcome.Success);
+            Assert.False(ran);
+        }
+
+        [Fact]
         public async Task Reject_MarksTheActionRejectedWithoutRunningIt()
         {
             var ran = false;

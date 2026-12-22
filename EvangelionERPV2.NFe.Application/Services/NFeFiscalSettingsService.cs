@@ -64,10 +64,11 @@ namespace EvangelionERPV2.NFeModule.Application.Services
             Validate(settings);
 
             var now = DateTime.UtcNow;
-            var existing = await FindActiveSettingsAsync(enterpriseId);
+            EnterpriseFiscalSettings? existing = null;
 
             await _settingsRepository.ExecuteInTransactionAsync(async () =>
             {
+                existing = await FindActiveSettingsAsync(enterpriseId);
                 if (existing == null)
                 {
                     existing = new EnterpriseFiscalSettings

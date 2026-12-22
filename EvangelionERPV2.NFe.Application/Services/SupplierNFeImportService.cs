@@ -106,7 +106,7 @@ namespace EvangelionERPV2.NFeModule.Application.Services
             {
                 var index = instalments.IndexOf(instalment);
 
-                var bill = new PayableBill
+                PayableBill NewBill() => new()
                 {
                     EnterpriseId = enterpriseId,
                     SupplierId = supplierRecord.Id,
@@ -122,20 +122,20 @@ namespace EvangelionERPV2.NFeModule.Application.Services
 
                 if (supplierPending)
                 {
-                    await _supplierRepository.ExecuteInTransactionAsync(async () =>
+                    created.Add(await _supplierRepository.ExecuteInTransactionAsync(async () =>
                     {
                         await _supplierRepository.CreateAsync(supplierRecord);
                         await _supplierRepository.CommitAsync(cancellation);
 
-                        created.Add(await _payableBillService.CreateAsync(
-                            bill, useAmbientTransaction: true, keepProvidedAmount: true));
-                    }, cancellation);
+                        return await _payableBillService.CreateAsync(
+                            NewBill(), useAmbientTransaction: true, keepProvidedAmount: true);
+                    }, cancellation));
 
                     supplierPending = false;
                     continue;
                 }
 
-                created.Add(await _payableBillService.CreateAsync(bill, keepProvidedAmount: true));
+                created.Add(await _payableBillService.CreateAsync(NewBill(), keepProvidedAmount: true));
             }
 
             created = created.OrderBy(x => x.DueDate).ToList();

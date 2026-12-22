@@ -115,6 +115,47 @@ namespace EvangelionERPV2.ProductModule.Test
             Assert.Equal((int)EnumStockMovementType.Adjustment, movement.Type);
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task CreateAsync_WithOpeningQuantity_RecordsTheOpeningStockOnce(bool replayed)
+        {
+            var context = _database.CreateContext();
+            var service = CreateService(context);
+            var product = new Product("Opening stock", "", 10m, 6m, false, false, "", Guid.NewGuid())
+            {
+                UnitOfMeasure = nameof(EnumUnitOfMeasure.Unit),
+                IsActive = true
+            };
+            _database.Commits.IsOn = replayed;
+
+            var created = await service.CreateAsync(new ProductPicture { Product = product, File = string.Empty });
+
+            _database.Commits.IsOn = false;
+            Assert.Equal(replayed, _database.Commits.Failed > 0);
+            Assert.Equal(6m, await ReadStockAsync(context, created.Id));
+            Assert.Equal(6m, Assert.Single(await ReadMovementsAsync(context)).Quantity);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task UpdateAsync_WithAStockChange_AppliesTheAdjustmentOnce(bool replayed)
+        {
+            var context = _database.CreateContext();
+            var service = CreateService(context);
+            var productId = await SeedProductAsync(context, Guid.NewGuid(), "Counted", 2m);
+            var edit = await context.Product.AsNoTracking().IgnoreQueryFilters().SingleAsync(row => row.Id == productId);
+            edit.StorageQuantity = 5m;
+            _database.Saves.Armed = replayed;
+
+            await service.UpdateAsync(edit);
+
+            Assert.Equal(replayed, _database.Saves.Failed > 0);
+            Assert.Equal(5m, await ReadStockAsync(context, productId));
+            Assert.Equal(3m, Assert.Single(await ReadMovementsAsync(context)).Quantity);
+        }
+
         [Fact]
         public async Task CreateAsync_WhenOpeningMovementIsLocked_RollsBackTheProduct()
         {

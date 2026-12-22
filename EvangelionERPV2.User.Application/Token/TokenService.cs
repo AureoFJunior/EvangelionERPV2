@@ -235,6 +235,8 @@ namespace EvangelionERPV2.UserModule.Application.Token
             {
                 await _refreshTokenRepository.ExecuteInTransactionAsync(async () =>
                 {
+                    rotation = null;
+                    insertedToken = null;
                     var token = (await _refreshTokenRepository.GetAllAsyncByFilter(
                         descending: false,
                         pageNumber: 1,

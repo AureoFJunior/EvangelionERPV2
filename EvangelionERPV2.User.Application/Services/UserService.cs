@@ -706,9 +706,10 @@ namespace EvangelionERPV2.UserModule.Application.Services
 
         private async Task RegisterPasswordResetFailedAttemptAsync(PasswordResetToken tokenEntity, DateTime now)
         {
+            var failedAttempts = tokenEntity.FailedAttempts + 1;
             await _passwordResetTokenRepository.ExecuteInTransactionAsync(async () =>
             {
-                tokenEntity.FailedAttempts += 1;
+                tokenEntity.FailedAttempts = failedAttempts;
                 tokenEntity.UpdatedAt = now;
 
                 if (tokenEntity.FailedAttempts >= PasswordResetMaxFailedAttempts)
