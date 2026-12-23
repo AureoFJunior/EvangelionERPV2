@@ -10,9 +10,15 @@ using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace EvangelionERPV2.Test.Resilience
 {
-    /// <summary>Shared in-memory SQLite with every table of the model, under a retrying strategy.</summary>
+    /// <summary>
+    /// Every table of the model under a retrying strategy: in-memory SQLite, or a throwaway database on
+    /// the SQL Server that <c>EVA_TEST_SQLSERVER</c> names. Only SQL Server exercises the row locks.
+    /// </summary>
     internal sealed class LedgerTestDatabase : IDisposable
     {
+        private readonly string? _sqlServer = Environment.GetEnvironmentVariable("EVA_TEST_SQLSERVER") is { Length: > 0 } server
+            ? $"{server};Initial Catalog=ledger_test_{Guid.NewGuid():N}"
+            : null;
         private readonly string _connectionString = $"Data Source=ledger-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
         private readonly SqliteConnection _keepAlive;
         private readonly List<AppDbContext> _contexts = [];
@@ -25,6 +31,12 @@ namespace EvangelionERPV2.Test.Resilience
             _keepAlive.Open();
 
             using var schema = CreateContext();
+            if (_sqlServer != null)
+            {
+                schema.Database.EnsureCreated();
+                return;
+            }
+
             foreach (var entity in schema.Model.GetEntityTypes().Where(entity => entity.GetTableName() != null))
             {
                 var columns = entity.GetProperties()
@@ -53,15 +65,19 @@ namespace EvangelionERPV2.Test.Resilience
 
         public AppDbContext CreateContext()
         {
+            var options = new DbContextOptionsBuilder<AppDbContext>().AddInterceptors(Commits);
+            if (_sqlServer != null)
+                options.UseSqlServer(_sqlServer, sql => sql.EnableRetryOnFailure(3, TimeSpan.FromSeconds(10), null));
+            else
+                options.UseSqlite(_connectionString, sqlite => sqlite.ExecutionStrategy(dependencies => new RetryingTestStrategy(dependencies)));
+
             var context = new AppDbContext(
-                new DbContextOptionsBuilder<AppDbContext>()
-                    .UseSqlite(_connectionString, sqlite => sqlite.ExecutionStrategy(dependencies => new RetryingTestStrategy(dependencies)))
-                    .AddInterceptors(Commits)
-                    .Options,
+                options.Options,
                 httpContextAccessor: null,
                 auditTrailEntryFactory: new NoopAuditTrailEntryFactory());
 
-            _contexts.Add(context);
+            lock (_contexts)
+                _contexts.Add(context);
             return context;
         }
 
@@ -74,6 +90,9 @@ namespace EvangelionERPV2.Test.Resilience
 
         public void Dispose()
         {
+            if (_sqlServer != null)
+                CreateContext().Database.EnsureDeleted();
+
             foreach (var context in _contexts)
                 context.Dispose();
 

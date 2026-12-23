@@ -18,7 +18,8 @@ namespace EvangelionERPV2.TestSupport
             base.GetNextDelay(lastException) is null ? null : TimeSpan.Zero;
     }
 
-    internal sealed class TransientTestException : Exception;
+    /// <summary>A timeout, so the real SQL Server strategy retries it too.</summary>
+    internal sealed class TransientTestException : TimeoutException;
 
     public enum CommitFault
     {
@@ -39,6 +40,19 @@ namespace EvangelionERPV2.TestSupport
         public CommitFault Fault { get; set; }
 
         public int Failed { get; private set; }
+
+        /// <summary>Runs once, right before the next transaction opens: a rival that got in first.</summary>
+        public Func<Task>? BeforeNextTransaction { get; set; }
+
+        public override async ValueTask<InterceptionResult<DbTransaction>> TransactionStartingAsync(DbConnection connection,
+            TransactionStartingEventData eventData, InterceptionResult<DbTransaction> result, CancellationToken cancellationToken = default)
+        {
+            var rival = BeforeNextTransaction;
+            BeforeNextTransaction = null;
+            if (rival != null)
+                await rival();
+            return result;
+        }
 
         public override InterceptionResult TransactionCommitting(DbTransaction transaction, TransactionEventData eventData, InterceptionResult result)
         {

@@ -10,6 +10,7 @@ using EvangelionERPV2.Shared.Context;
 using EvangelionERPV2.Shared.DTOs;
 using EvangelionERPV2.Shared.Entities;
 using EvangelionERPV2.Shared.Enums;
+using EvangelionERPV2.Shared.Exceptions;
 using EvangelionERPV2.Shared.Repositories;
 using EvangelionERPV2.Shared.Utils;
 using EvangelionERPV2.TestSupport;
@@ -109,6 +110,72 @@ namespace EvangelionERPV2.Test.Resilience
 
             Assert.Single(await UnderAsync(fault, () => VacationPay().GenerateAsync(_enterpriseId, _accrualId)));
             Assert.Single(await _context.PayableBill.AsNoTracking().ToListAsync());
+        }
+
+        [Fact]
+        public async Task ABookingThatLosesTheRace_IsCheckedAgainstTheWinner()
+        {
+            await SeedAsync();
+            _database.Commits.BeforeNextTransaction = () =>
+                Vacations(_database.CreateContext()).ScheduleAsync(_accrualId, _enterpriseId, Today.AddDays(40), 14);
+
+            var error = await Assert.ThrowsAsync<InsertDatabaseException>(
+                () => Vacations().ScheduleAsync(_accrualId, _enterpriseId, Today.AddDays(45), 14));
+
+            Assert.Contains("overlaps", error.Message);
+            await AssertBookedAsync(14);
+        }
+
+        [Fact]
+        public async Task BookingsAtTheSameMoment_LetOnlyOneThrough()
+        {
+            await SeedAsync();
+            var bookings = Enumerable.Range(0, 6).Select(_ => Task.Run(async () =>
+            {
+                try
+                {
+                    await Vacations(_database.CreateContext()).ScheduleAsync(_accrualId, _enterpriseId, Today.AddDays(40), 14);
+                    return true;
+                }
+                catch (InsertDatabaseException refused) when (refused.InnerException == null)
+                {
+                    return false;
+                }
+            })).ToList();
+
+            Assert.Single(await Task.WhenAll(bookings), booked => booked);
+            await AssertBookedAsync(14);
+        }
+
+        [Fact]
+        public async Task ALedgerRefresh_KeepsABookingMadeWhileItRan()
+        {
+            await SeedAsync();
+            _database.Commits.BeforeNextTransaction = () =>
+                Vacations(_database.CreateContext()).ScheduleAsync(_accrualId, _enterpriseId, Today.AddDays(40), 14);
+
+            await Vacations().RefreshAsync(_employeeId, _enterpriseId);
+
+            await AssertBookedAsync(14);
+        }
+
+        [Theory]
+        [MemberData(nameof(Faults))]
+        public async Task SoldDays_AreTakenOnce(CommitFault fault)
+        {
+            await SeedAsync();
+
+            var accrual = await UnderAsync(fault, () => Vacations().SellDaysAsync(
+                _accrualId, _enterpriseId, 5, requestedOn: Today.AddMonths(-12)));
+
+            Assert.Equal(5, accrual.SoldDays);
+            Assert.Equal(5, (await _context.EmployeeVacationAccrual.AsNoTracking().SingleAsync(row => row.Id == _accrualId)).SoldDays);
+        }
+
+        private async Task AssertBookedAsync(int days)
+        {
+            Assert.Equal(days, (await _context.EmployeeVacationAccrual.AsNoTracking().SingleAsync(row => row.Id == _accrualId)).ScheduledDays);
+            Assert.Single(await _context.EmployeeAbsence.AsNoTracking().ToListAsync());
         }
 
         [Theory]
@@ -252,8 +319,9 @@ namespace EvangelionERPV2.Test.Resilience
         private PayrollService Payroll() => new(Repository<EnterprisePayrollSettings>(), Repository<Employee>(),
             Repository<EmployeeAbsence>(), Repository<PayableBill>(), Repository<PayrollBillDetail>(), PayableBills());
 
-        private EmployeeVacationService Vacations() => new(Repository<EmployeeVacationAccrual>(), Repository<EmployeeAbsence>(),
-            Repository<Employee>(), Repository<PayableBill>());
+        private EmployeeVacationService Vacations(AppDbContext? context = null) => new(
+            new Repository<EmployeeVacationAccrual>(context ?? _context), new Repository<EmployeeAbsence>(context ?? _context),
+            new Repository<Employee>(context ?? _context), new Repository<PayableBill>(context ?? _context));
 
         private VacationPayService VacationPay() => new(Repository<EmployeeVacationAccrual>(), Repository<Employee>(),
             Repository<EmployeeAbsence>(), Repository<PayableBill>(), PayableBills(),

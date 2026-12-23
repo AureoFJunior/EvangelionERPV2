@@ -50,54 +50,62 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
                 if (employee.EnterpriseId != enterpriseId)
                     throw new NotFoundDatabaseException($"{nameof(Employee)} was not found in database.");
 
-                var existing = (await _accrualRepository.GetAllAsync(
-                        x => x.IsActive == true && x.EmployeeId == employeeId && x.EnterpriseId == enterpriseId))
-                    .OrderBy(x => x.AcquisitionStart)
-                    .ToList();
-
-                var absences = (await _absenceRepository.GetAllAsync(
-                        x => x.IsActive == true && x.EmployeeId == employeeId))
-                    .ToList();
-
-                var today = DateTime.UtcNow.Date;
                 var ledger = new List<EmployeeVacationAccrual>();
 
-                foreach (var (start, end) in AcquisitionPeriods(employee, today))
+                await _accrualRepository.ExecuteInTransactionAsync(async () =>
                 {
-                    var accrual = existing.FirstOrDefault(x => x.AcquisitionStart == start);
+                    await _employeeRepository.LockForUpdateAsync(employeeId);
 
-                    if (accrual == null)
-                    {
-                        accrual = new EmployeeVacationAccrual
-                        {
-                            Id = Guid.NewGuid(),
-                            EmployeeId = employeeId,
-                            EnterpriseId = enterpriseId,
-                            AcquisitionStart = start,
-                            IsActive = true,
-                            CreatedAt = DateTime.UtcNow
-                        };
+                    foreach (var row in await AccrualsAsync(employeeId, enterpriseId))
+                        await _accrualRepository.LockForUpdateAsync(row.Id);
 
-                        Reconcile(accrual, end, absences, today);
-                        await _accrualRepository.CreateAsync(accrual);
-                    }
-                    else
+                    var existing = await AccrualsAsync(employeeId, enterpriseId);
+
+                    var absences = (await _absenceRepository.GetAllAsync(
+                            x => x.IsActive == true && x.EmployeeId == employeeId))
+                        .ToList();
+
+                    var today = DateTime.UtcNow.Date;
+                    ledger = [];
+
+                    foreach (var (start, end) in AcquisitionPeriods(employee, today))
                     {
-                        if (accrual.Status == (int)EnumVacationAccrualStatus.Lapsed)
+                        var accrual = existing.FirstOrDefault(x => x.AcquisitionStart == start);
+
+                        if (accrual == null)
                         {
-                            ledger.Add(accrual);
-                            continue;
+                            accrual = new EmployeeVacationAccrual
+                            {
+                                Id = Guid.NewGuid(),
+                                EmployeeId = employeeId,
+                                EnterpriseId = enterpriseId,
+                                AcquisitionStart = start,
+                                IsActive = true,
+                                CreatedAt = DateTime.UtcNow
+                            };
+
+                            Reconcile(accrual, end, absences, today);
+                            await _accrualRepository.CreateAsync(accrual);
+                        }
+                        else
+                        {
+                            if (accrual.Status == (int)EnumVacationAccrualStatus.Lapsed)
+                            {
+                                ledger.Add(accrual);
+                                continue;
+                            }
+
+                            Reconcile(accrual, end, absences, today);
+                            accrual.UpdatedAt = DateTime.UtcNow;
+                            _accrualRepository.Update(accrual);
                         }
 
-                        Reconcile(accrual, end, absences, today);
-                        accrual.UpdatedAt = DateTime.UtcNow;
-                        _accrualRepository.Update(accrual);
+                        ledger.Add(accrual);
                     }
 
-                    ledger.Add(accrual);
-                }
+                    await _accrualRepository.CommitAsync();
+                });
 
-                await _accrualRepository.CommitAsync();
                 return ledger;
             }
             catch (NotFoundDatabaseException)
@@ -121,34 +129,33 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
 
             try
             {
-                var accrual = await LoadAsync(accrualId, enterpriseId);
                 var start = startDate.Date;
                 var end = start.AddDays(days - 1);
-
-                if (accrual.Status == (int)EnumVacationAccrualStatus.Accruing)
-                    throw new InsertDatabaseException("This período aquisitivo has not closed yet, so its férias cannot be scheduled.");
-
-                if (days > accrual.RemainingDays)
-                    throw new InsertDatabaseException($"Only {accrual.RemainingDays} day(s) remain on this período aquisitivo.");
-
-                if (start <= accrual.AcquisitionEnd.Date || end > accrual.ConcessionDeadline.Date)
-                    throw new InsertDatabaseException("The férias period must fit entirely inside the concessivo window for this período aquisitivo.");
-
-                var bookedPeriods = await BookedPeriodsAsync(accrual);
-                if (bookedPeriods.Any(period => period.StartDate.Date <= end && period.EndDate.Date >= start))
-                    throw new InsertDatabaseException("The férias period overlaps another period already scheduled for this employee.");
-
-                var bookedLengths = bookedPeriods
-                    .Select(period => (period.EndDate.Date - period.StartDate.Date).Days + 1)
-                    .ToList();
-                if (!VacationEntitlement.TrySplit(days, bookedLengths, accrual.RemainingDays - days, out var reason))
-                    throw new InsertDatabaseException(reason);
+                EmployeeVacationAccrual accrual = null!;
 
                 await _accrualRepository.ExecuteInTransactionAsync(async () =>
                 {
+                    await _accrualRepository.LockForUpdateAsync(accrualId);
                     accrual = await LoadAsync(accrualId, enterpriseId);
+
+                    if (accrual.Status == (int)EnumVacationAccrualStatus.Accruing)
+                        throw new InsertDatabaseException("This período aquisitivo has not closed yet, so its férias cannot be scheduled.");
+
                     if (days > accrual.RemainingDays)
                         throw new InsertDatabaseException($"Only {accrual.RemainingDays} day(s) remain on this período aquisitivo.");
+
+                    if (start <= accrual.AcquisitionEnd.Date || end > accrual.ConcessionDeadline.Date)
+                        throw new InsertDatabaseException("The férias period must fit entirely inside the concessivo window for this período aquisitivo.");
+
+                    var bookedPeriods = await BookedPeriodsAsync(accrual);
+                    if (bookedPeriods.Any(period => period.StartDate.Date <= end && period.EndDate.Date >= start))
+                        throw new InsertDatabaseException("The férias period overlaps another period already scheduled for this employee.");
+
+                    var bookedLengths = bookedPeriods
+                        .Select(period => (period.EndDate.Date - period.StartDate.Date).Days + 1)
+                        .ToList();
+                    if (!VacationEntitlement.TrySplit(days, bookedLengths, accrual.RemainingDays - days, out var reason))
+                        throw new InsertDatabaseException(reason);
 
                     await _absenceRepository.CreateAsync(new EmployeeAbsence
                     {
@@ -195,32 +202,39 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
 
             try
             {
-                var accrual = await LoadAsync(accrualId, enterpriseId);
                 var requestDate = (requestedOn ?? DateTime.UtcNow).Date;
+                EmployeeVacationAccrual accrual = null!;
 
-                var deadline = accrual.AcquisitionEnd.Date.AddDays(-VacationEntitlement.AbonoRequestDeadlineDays);
-                if (requestDate > deadline)
-                    throw new InsertDatabaseException(
-                        $"An abono pecuniário must be requested at least {VacationEntitlement.AbonoRequestDeadlineDays} days before the período aquisitivo closes (CLT art. 143 §1).");
+                await _accrualRepository.ExecuteInTransactionAsync(async () =>
+                {
+                    await _accrualRepository.LockForUpdateAsync(accrualId);
+                    accrual = await LoadAsync(accrualId, enterpriseId);
 
-                var sellable = VacationEntitlement.MaxSellableDays(accrual.EntitledDays, accrual.SoldDays);
-                if (days > sellable)
-                    throw new InsertDatabaseException(
-                        $"At most {sellable} more day(s) may be sold: the abono is capped at a third of the entitlement (CLT art. 143).");
+                    var deadline = accrual.AcquisitionEnd.Date.AddDays(-VacationEntitlement.AbonoRequestDeadlineDays);
+                    if (requestDate > deadline)
+                        throw new InsertDatabaseException(
+                            $"An abono pecuniário must be requested at least {VacationEntitlement.AbonoRequestDeadlineDays} days before the período aquisitivo closes (CLT art. 143 §1).");
 
-                if (days > accrual.RemainingDays)
-                    throw new InsertDatabaseException($"Only {accrual.RemainingDays} day(s) remain on this período aquisitivo.");
+                    var sellable = VacationEntitlement.MaxSellableDays(accrual.EntitledDays, accrual.SoldDays);
+                    if (days > sellable)
+                        throw new InsertDatabaseException(
+                            $"At most {sellable} more day(s) may be sold: the abono is capped at a third of the entitlement (CLT art. 143).");
 
-                if (accrual.RemainingDays - days <= 0 && !await HasUnbilledStretchAsync(accrual, enterpriseId))
-                    throw new InsertDatabaseException(
-                        "Every férias period on this período aquisitivo has already been billed and none of its days are left to schedule another, so an abono pecuniário sold now would have no férias payment to be paid on (CLT art. 143).");
+                    if (days > accrual.RemainingDays)
+                        throw new InsertDatabaseException($"Only {accrual.RemainingDays} day(s) remain on this período aquisitivo.");
 
-                accrual.SoldDays += days;
-                accrual.Status = (int)StatusFor(accrual);
-                accrual.UpdatedAt = DateTime.UtcNow;
+                    if (accrual.RemainingDays - days <= 0 && !await HasUnbilledStretchAsync(accrual, enterpriseId))
+                        throw new InsertDatabaseException(
+                            "Every férias period on this período aquisitivo has already been billed and none of its days are left to schedule another, so an abono pecuniário sold now would have no férias payment to be paid on (CLT art. 143).");
 
-                _accrualRepository.Update(accrual);
-                await _accrualRepository.CommitAsync();
+                    accrual.SoldDays += days;
+                    accrual.Status = (int)StatusFor(accrual);
+                    accrual.UpdatedAt = DateTime.UtcNow;
+
+                    _accrualRepository.Update(accrual);
+                    await _accrualRepository.CommitAsync();
+                });
+
                 return accrual;
             }
             catch (NotFoundDatabaseException)
@@ -237,6 +251,16 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
             }
         }
 
+        private async Task<List<EmployeeVacationAccrual>> AccrualsAsync(Guid employeeId, Guid enterpriseId) =>
+            (await _accrualRepository.GetAllAsync(
+                x => x.IsActive == true && x.EmployeeId == employeeId && x.EnterpriseId == enterpriseId))
+            .OrderBy(x => x.AcquisitionStart)
+            .ToList();
+
+        /// <summary>
+        /// Reads the accrual. Callers that change it lock the row first, so bookings, sales and ledger
+        /// refreshes of the same accrual queue behind each other.
+        /// </summary>
         private async Task<EmployeeVacationAccrual> LoadAsync(Guid accrualId, Guid enterpriseId)
         {
             var accrual = await _accrualRepository.GetByIdAsync(accrualId);
