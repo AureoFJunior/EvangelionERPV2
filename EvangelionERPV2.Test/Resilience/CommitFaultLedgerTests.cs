@@ -250,6 +250,26 @@ namespace EvangelionERPV2.Test.Resilience
             Assert.Equal(change == BillChange.Refund, stored.RefundedAt.HasValue);
         }
 
+        [Theory]
+        [MemberData(nameof(Faults))]
+        public async Task APaidVacationBillWithoutItems_IsRefundedOnceAndCanBeBilledAgain(CommitFault fault)
+        {
+            await SeedAsync();
+            await Vacations().ScheduleAsync(_accrualId, _enterpriseId, Today.AddDays(40), 14);
+            var billId = Assert.Single(await VacationPay().GenerateAsync(_enterpriseId, _accrualId)).PayableBillId;
+            var paid = await PayableBills().GetByIdAsync(billId, _enterpriseId);
+            paid!.IsPaid = true;
+            paid.Items = null;
+            await PayableBills().UpdateAsync(paid, _enterpriseId);
+            await AssertBalanceAsync(-paid.Amount);
+
+            var refunded = await UnderAsync(fault, () => PayableBills().RefundAsync(billId, _enterpriseId, "Férias canceladas"));
+
+            Assert.NotNull(refunded.RefundedAt);
+            await AssertBalanceAsync(0m);
+            Assert.NotEqual(billId, Assert.Single(await VacationPay().GenerateAsync(_enterpriseId, _accrualId)).PayableBillId);
+        }
+
         private async Task<PayableBill> ChangeAsync(PayableBillService bills, Guid billId, BillChange change)
         {
             if (change == BillChange.Delete)

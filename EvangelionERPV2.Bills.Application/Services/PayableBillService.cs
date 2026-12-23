@@ -349,7 +349,7 @@ namespace EvangelionERPV2.BillsModule.Application.Services
                         x => x.IsActive == true && x.PayableBillId == id))
                     .ToList();
 
-                if (!items.Any())
+                if (!items.Any() && existing.EmployeeVacationAccrualId == null)
                     throw new InsertDatabaseException("Refund is only allowed when payable bill has product items.");
 
                 if (existing.ProductsReceivedAt.HasValue)
