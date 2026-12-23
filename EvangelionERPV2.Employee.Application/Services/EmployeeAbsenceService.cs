@@ -158,7 +158,7 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
                     x => x.IsActive == true && x.Id != absence.Id && x.EmployeeId == absence.EmployeeId))
                 .ToList();
 
-            if (others.Any(x => IsVacation(x) && x.StartDate <= absence.EndDate && x.EndDate >= absence.StartDate))
+            if (others.Any(x => IsVacation(x) && x.StartDate.Date <= absence.EndDate.Date && x.EndDate.Date >= absence.StartDate.Date))
                 throw new InsertDatabaseException("The férias period overlaps another period already scheduled for this employee.");
 
             var days = EmployeeVacationService.DaysOf(absence);
@@ -166,7 +166,7 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
             var accruals = await PayingAccrualsAsync(absence, others);
 
             var staysInsideStored = stored != null && IsVacation(stored)
-                && absence.StartDate >= stored.StartDate.Date && absence.EndDate <= stored.EndDate.Date;
+                && absence.StartDate.Date >= stored.StartDate.Date && absence.EndDate.Date <= stored.EndDate.Date;
             if (accruals.Count == 0 && !staysInsideStored)
                 throw new InsertDatabaseException(
                     "The férias period starts outside every open período concessivo of this employee, so no período aquisitivo can pay for it.");

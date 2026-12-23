@@ -176,6 +176,25 @@ namespace EvangelionERPV2.EmployeeModule.Test
             Assert.Equal((0, (int)EnumVacationAccrualStatus.Available), (accrual.ScheduledDays, accrual.Status));
         }
 
+        [Theory]
+        [InlineData(31, 40)]
+        [InlineData(53, 60)]
+        public async Task CreateAsync_AVacationSharingADayWithAStoredOneThatCarriesATime_IsRefused(int startsIn, int endsIn)
+        {
+            var today = DateTime.UtcNow.Date;
+            var employee = new Employee { Id = Guid.NewGuid(), HireDate = today.AddMonths(-18), IsActive = true };
+            var booked = BuildAbsence(EnumEmployeeAbsenceType.Vacation);
+            (booked.EmployeeId, booked.StartDate, booked.EndDate) = (employee.Id, today.AddDays(40).AddHours(15), today.AddDays(53).AddHours(15));
+            var requested = BuildAbsence(EnumEmployeeAbsenceType.Vacation);
+            (requested.EmployeeId, requested.StartDate, requested.EndDate) = (employee.Id, today.AddDays(startsIn), today.AddDays(endsIn));
+            var (sut, store) = BuildSut([booked], employee: employee);
+
+            var error = await Assert.ThrowsAsync<InsertDatabaseException>(() => sut.CreateAsync(requested));
+
+            Assert.Contains("overlaps", error.Message);
+            Assert.Single(store);
+        }
+
         private static EmployeeAbsence BuildAbsence(EnumEmployeeAbsenceType type)
         {
             return new EmployeeAbsence
