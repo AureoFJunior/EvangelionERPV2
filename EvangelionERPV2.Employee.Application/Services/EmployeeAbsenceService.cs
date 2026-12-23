@@ -37,14 +37,15 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
 
                 return await _absenceRepository.ExecuteInTransactionAsync(async () =>
                 {
+                    await _accrualRepository.LockAccrualsAsync(_employeeRepository, absence.EmployeeId);
+
                     if (IsVacation(absence))
                         await ReserveVacationAsync(absence);
 
                     EmployeeAbsence includedAbsence = await _absenceRepository.CreateAsync(absence);
                     await _absenceRepository.CommitAsync();
 
-                    if (IsVacation(absence))
-                        await RecountAccrualsAsync(absence.EmployeeId);
+                    await RecountAccrualsAsync(absence.EmployeeId);
 
                     return includedAbsence;
                 });
@@ -70,14 +71,10 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
 
                 return await _absenceRepository.ExecuteInTransactionAsync(async () =>
                 {
-                    EmployeeAbsence existentAbsence = await _absenceRepository.GetByIdAsync(absence.Id);
-                    if (existentAbsence == null)
-                        throw new NotFoundDatabaseException($"{nameof(EmployeeAbsence)} was not found in database.");
+                    EmployeeAbsence existentAbsence = await LoadLockedAsync(absence.Id);
 
                     if (IsVacation(absence))
                         await ReserveVacationAsync(absence);
-                    else if (IsVacation(existentAbsence))
-                        await _accrualRepository.LockAccrualsAsync(_employeeRepository, existentAbsence.EmployeeId);
 
                     absence.Cid = string.IsNullOrWhiteSpace(plainCid)
                         ? (absence.Type == (int)EnumEmployeeAbsenceType.Atestado ? existentAbsence.Cid : null)
@@ -87,8 +84,7 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
                     EmployeeAbsence updatedAbsence = _absenceRepository.Update(absence);
                     await _absenceRepository.CommitAsync();
 
-                    if (IsVacation(absence) || IsVacation(existentAbsence))
-                        await RecountAccrualsAsync(existentAbsence.EmployeeId);
+                    await RecountAccrualsAsync(existentAbsence.EmployeeId);
 
                     return updatedAbsence;
                 });
@@ -113,20 +109,14 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
             {
                 return await _absenceRepository.ExecuteInTransactionAsync(async () =>
                 {
-                    EmployeeAbsence absence = await _absenceRepository.GetByIdAsync(id);
-                    if (absence == null)
-                        throw new NotFoundDatabaseException($"{nameof(EmployeeAbsence)} was not found in database.");
-
-                    if (IsVacation(absence))
-                        await _accrualRepository.LockAccrualsAsync(_employeeRepository, absence.EmployeeId);
+                    EmployeeAbsence absence = await LoadLockedAsync(id);
 
                     absence.IsActive = false;
                     absence.UpdatedAt = DateTime.UtcNow;
                     EmployeeAbsence deletedAbsence = _absenceRepository.Update(absence);
                     await _absenceRepository.CommitAsync();
 
-                    if (IsVacation(absence))
-                        await RecountAccrualsAsync(absence.EmployeeId);
+                    await RecountAccrualsAsync(absence.EmployeeId);
 
                     return deletedAbsence;
                 });
@@ -144,13 +134,26 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
         private static bool IsVacation(EmployeeAbsence absence) => absence.Type == (int)EnumEmployeeAbsenceType.Vacation;
 
         /// <summary>
-        /// Queues behind bookings of the same accrual, then refuses days another férias already takes:
-        /// the ledger adds up both, so the same day would be spent twice.
+        /// Queues behind every other change to the employee's days, then reads the absence they left.
+        /// </summary>
+        private async Task<EmployeeAbsence> LoadLockedAsync(Guid id)
+        {
+            var absence = Require(await _absenceRepository.GetByIdAsync(id));
+            await _accrualRepository.LockAccrualsAsync(_employeeRepository, absence.EmployeeId);
+            return Require(await _absenceRepository.GetByIdAsync(id));
+
+            static EmployeeAbsence Require(EmployeeAbsence? found) =>
+                found is { IsActive: true }
+                    ? found
+                    : throw new NotFoundDatabaseException($"{nameof(EmployeeAbsence)} was not found in database.");
+        }
+
+        /// <summary>
+        /// Refuses days another férias already takes: the ledger adds up both, so the same day would be
+        /// spent twice.
         /// </summary>
         private async Task ReserveVacationAsync(EmployeeAbsence absence)
         {
-            await _accrualRepository.LockAccrualsAsync(_employeeRepository, absence.EmployeeId);
-
             var overlapping = await _absenceRepository.GetAllAsync(
                 x => x.IsActive == true
                      && x.Id != absence.Id

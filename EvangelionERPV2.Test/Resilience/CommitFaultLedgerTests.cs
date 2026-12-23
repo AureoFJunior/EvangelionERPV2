@@ -381,6 +381,32 @@ namespace EvangelionERPV2.Test.Resilience
             Assert.Single(await _context.EmployeeAbsence.AsNoTracking().ToListAsync());
         }
 
+        [Theory]
+        [MemberData(nameof(Faults))]
+        public async Task AFalta_ReachesTheAccrualWhenItIsSavedChangedOrRemoved(CommitFault fault)
+        {
+            await SeedAsync();
+            var falta = NewVacation(-300, 6);
+            falta.Type = (int)EnumEmployeeAbsenceType.Falta;
+
+            falta = await UnderAsync(fault, () => Absences().CreateAsync(falta));
+            await AssertEntitledAsync(24);
+
+            falta.IsJustified = true;
+            await UnderAsync(fault, () => Absences().UpdateAsync(falta));
+            await AssertEntitledAsync(30);
+
+            falta.IsJustified = false;
+            await Absences().UpdateAsync(falta);
+            await AssertEntitledAsync(24);
+
+            await UnderAsync(fault, () => Absences().DeleteAsync(falta.Id));
+            await AssertEntitledAsync(30);
+
+            async Task AssertEntitledAsync(int days) =>
+                Assert.Equal(days, (await _context.EmployeeVacationAccrual.AsNoTracking().SingleAsync()).EntitledDays);
+        }
+
         [Fact]
         public async Task AFaltaDuringAVacation_IsStillRecorded()
         {
