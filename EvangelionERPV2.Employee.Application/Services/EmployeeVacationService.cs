@@ -320,7 +320,7 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
         /// <summary>
         /// Recomputes one accrual's entitlement and settles the stretches that have since elapsed.
         /// </summary>
-        private static void Reconcile(
+        internal static void Reconcile(
             EmployeeVacationAccrual accrual,
             DateTime acquisitionEnd,
             IReadOnlyCollection<EmployeeAbsence> absences,

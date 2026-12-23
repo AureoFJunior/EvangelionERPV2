@@ -381,6 +381,28 @@ namespace EvangelionERPV2.BillsModule.Test
         }
 
         [Fact]
+        public async Task RefundAsync_OfAVacationBill_ReadsTheBillAgainUnderTheAccrualLock()
+        {
+            var enterpriseId = Guid.NewGuid();
+            var bill = new PayableBill
+            {
+                Id = Guid.NewGuid(), EnterpriseId = enterpriseId, Amount = 100, DueDate = DateTime.UtcNow, IsActive = true,
+                BillType = (int)EnumPayableBillType.Vacation, EmployeeVacationAccrualId = Guid.NewGuid()
+            };
+            var accruals = new Mock<IRepository<EmployeeVacationAccrual>>();
+            accruals.Setup(x => x.LockForUpdateAsync(bill.EmployeeVacationAccrualId.Value, It.IsAny<CancellationToken>()))
+                .Callback(() => bill.RefundedAt = DateTime.UtcNow)
+                .Returns(Task.CompletedTask);
+            var (bills, _, _, _, _, service, _) = BuildSut(payableBills: [bill], accruals: accruals.Object);
+
+            var error = await Assert.ThrowsAsync<InsertDatabaseException>(() => service.RefundAsync(bill.Id, enterpriseId, "Devolvido"));
+
+            Assert.Contains("already refunded", error.Message);
+            accruals.Verify(x => x.LockForUpdateAsync(bill.EmployeeVacationAccrualId.Value, It.IsAny<CancellationToken>()), Times.Once);
+            bills.Verify(x => x.GetByIdAsync(bill.Id), Times.Exactly(2));
+        }
+
+        [Fact]
         public async Task RefundAsync_WithoutItems_ShouldThrow()
         {
             var enterpriseId = Guid.NewGuid();
@@ -1127,7 +1149,8 @@ namespace EvangelionERPV2.BillsModule.Test
                 List<Product>? products = null,
                 List<StockMovement>? stockMovements = null,
                 Guid? enterpriseId = null,
-                DateTime? closedThroughUtc = null)
+                DateTime? closedThroughUtc = null,
+                IRepository<EmployeeVacationAccrual>? accruals = null)
         {
             var payableBillStore = payableBills ?? [];
             var payableItemsStore = payableItems ?? [];
@@ -1160,7 +1183,8 @@ namespace EvangelionERPV2.BillsModule.Test
                 productRepo.Object,
                 enterpriseRepo.Object,
                 stockMovementRepo.Object,
-                productService.Object);
+                productService.Object,
+                accruals ?? Mock.Of<IRepository<EmployeeVacationAccrual>>());
 
             return (payableBillRepo, payableBillProductRepo, productRepo, productService, stockMovementStore, service, payableItemsStore);
         }

@@ -21,6 +21,7 @@ namespace EvangelionERPV2.BillsModule.Application.Services
         private readonly IRepository<Enterprise> _enterpriseRepository;
         private readonly IRepository<StockMovement> _stockMovementRepository;
         private readonly IProductService<Product> _productService;
+        private readonly IRepository<EmployeeVacationAccrual> _accrualRepository;
         private readonly AppDbContext? _appDbContext;
 
         public PayableBillService(
@@ -30,6 +31,7 @@ namespace EvangelionERPV2.BillsModule.Application.Services
             IRepository<Enterprise> enterpriseRepository,
             IRepository<StockMovement> stockMovementRepository,
             IProductService<Product> productService,
+            IRepository<EmployeeVacationAccrual> accrualRepository,
             AppDbContext? appDbContext = null)
         {
             _payableBillRepository = payableBillRepository;
@@ -38,6 +40,7 @@ namespace EvangelionERPV2.BillsModule.Application.Services
             _enterpriseRepository = enterpriseRepository;
             _stockMovementRepository = stockMovementRepository;
             _productService = productService;
+            _accrualRepository = accrualRepository;
             _appDbContext = appDbContext;
         }
 
@@ -321,6 +324,14 @@ namespace EvangelionERPV2.BillsModule.Application.Services
             await ExecuteInTransactionAsync(async () =>
             {
                 var existing = await _payableBillRepository.GetByIdAsync(id);
+
+                // A vacation pay run rewrites every bill of its accrual, so it must finish before this one is read.
+                if (existing?.EmployeeVacationAccrualId is { } accrualId)
+                {
+                    await _accrualRepository.LockForUpdateAsync(accrualId);
+                    existing = await _payableBillRepository.GetByIdAsync(id);
+                }
+
                 if (existing == null || existing.EnterpriseId != enterpriseId || existing.IsActive != true)
                     throw new NotFoundDatabaseException($"{nameof(PayableBill)} was not found in database.");
 

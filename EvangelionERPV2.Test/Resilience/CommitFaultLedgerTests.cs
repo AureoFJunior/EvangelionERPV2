@@ -183,13 +183,68 @@ namespace EvangelionERPV2.Test.Resilience
 
             var absence = await UnderAsync(fault, () => Absences().CreateAsync(NewVacation(40, 14)));
             Assert.Equal(absence.Id, Assert.Single(await _context.EmployeeAbsence.AsNoTracking().ToListAsync()).Id);
+            await AssertBookedAsync(14);
 
             absence.EndDate = absence.StartDate.AddDays(4);
             await UnderAsync(fault, () => Absences().UpdateAsync(absence));
             Assert.Equal(absence.EndDate, (await _context.EmployeeAbsence.AsNoTracking().SingleAsync()).EndDate);
+            await AssertBookedAsync(5);
 
             await UnderAsync(fault, () => Absences().DeleteAsync(absence.Id));
             Assert.False((await _context.EmployeeAbsence.AsNoTracking().SingleAsync()).IsActive);
+            await AssertBookedAsync(0);
+        }
+
+        [Fact]
+        public async Task ADirectVacationAbsence_CountsAgainstTheNextBookingAtOnce()
+        {
+            await SeedAsync();
+            await Absences().CreateAsync(NewVacation(40, 14));
+
+            var error = await Assert.ThrowsAsync<InsertDatabaseException>(
+                () => Vacations().ScheduleAsync(_accrualId, _enterpriseId, Today.AddDays(60), 20));
+
+            Assert.Contains("Only 16 day(s) remain", error.Message);
+        }
+
+        [Fact]
+        public async Task AVacationAbsenceTurnedIntoAFalta_GivesItsDaysBack()
+        {
+            await SeedAsync();
+            var absence = await Absences().CreateAsync(NewVacation(40, 14));
+            absence.Type = (int)EnumEmployeeAbsenceType.Falta;
+
+            await Absences().UpdateAsync(absence);
+
+            await AssertBookedAsync(0);
+        }
+
+        [Fact]
+        public async Task ARefundOfAVacationBill_WaitsForTheAccrualLock()
+        {
+            await SeedAsync();
+            var billId = Guid.NewGuid();
+            await _database.SeedAsync(
+                new PayableBill
+                {
+                    Id = billId, EnterpriseId = _enterpriseId, Description = "Férias", Amount = 20m, DueDate = Today, IsActive = true,
+                    BillType = (int)EnumPayableBillType.Vacation, EmployeeVacationAccrualId = _accrualId
+                },
+                new PayableBillProduct
+                {
+                    Id = Guid.NewGuid(), PayableBillId = billId, ProductId = _productId, Quantity = 2m, UnitValue = 10m, LineAmount = 20m, IsActive = true
+                });
+            var rival = _database.CreateContext();
+            Task<PayableBill>? refund = null;
+
+            await new Repository<EmployeeVacationAccrual>(rival).ExecuteInTransactionAsync(async () =>
+            {
+                await new Repository<EmployeeVacationAccrual>(rival).LockForUpdateAsync(_accrualId);
+                refund = Task.Run(() => PayableBills(_database.CreateContext()).RefundAsync(billId, _enterpriseId, "Devolvido"));
+                Assert.NotSame(refund, await Task.WhenAny(refund, Task.Delay(1500)));
+            });
+
+            Assert.NotNull((await refund!).RefundedAt);
         }
 
         [Fact]
@@ -473,7 +528,7 @@ namespace EvangelionERPV2.Test.Resilience
             context ??= _context;
             return new PayableBillService(new Repository<PayableBill>(context), new Repository<PayableBillProduct>(context),
                 new Repository<Product>(context), new Repository<Enterprise>(context), new Repository<StockMovement>(context),
-                Products(context), context);
+                Products(context), new Repository<EmployeeVacationAccrual>(context), context);
         }
 
         private PayrollService Payroll() => new(Repository<EnterprisePayrollSettings>(), Repository<Employee>(),

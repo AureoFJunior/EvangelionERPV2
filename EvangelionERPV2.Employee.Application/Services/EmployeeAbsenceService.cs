@@ -39,6 +39,10 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
 
                     EmployeeAbsence includedAbsence = await _absenceRepository.CreateAsync(absence);
                     await _absenceRepository.CommitAsync();
+
+                    if (IsVacation(absence))
+                        await RecountAccrualsAsync(absence.EmployeeId);
+
                     return includedAbsence;
                 });
             }
@@ -79,6 +83,10 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
                     absence.UpdatedAt = DateTime.UtcNow;
                     EmployeeAbsence updatedAbsence = _absenceRepository.Update(absence);
                     await _absenceRepository.CommitAsync();
+
+                    if (IsVacation(absence) || IsVacation(existentAbsence))
+                        await RecountAccrualsAsync(existentAbsence.EmployeeId);
+
                     return updatedAbsence;
                 });
             }
@@ -113,6 +121,10 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
                     absence.UpdatedAt = DateTime.UtcNow;
                     EmployeeAbsence deletedAbsence = _absenceRepository.Update(absence);
                     await _absenceRepository.CommitAsync();
+
+                    if (IsVacation(absence))
+                        await RecountAccrualsAsync(absence.EmployeeId);
+
                     return deletedAbsence;
                 });
             }
@@ -146,6 +158,31 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
 
             if (overlapping.Any())
                 throw new InsertDatabaseException("The férias period overlaps another period already scheduled for this employee.");
+        }
+
+        /// <summary>
+        /// Brings the locked accruals up to date with the absences just written, the way a ledger refresh
+        /// would. An employee without accruals gets them, already counted, on the first refresh.
+        /// </summary>
+        private async Task RecountAccrualsAsync(Guid employeeId)
+        {
+            var accruals = (await _accrualRepository.GetAllAsync(
+                    x => x.IsActive == true && x.EmployeeId == employeeId && x.Status != (int)EnumVacationAccrualStatus.Lapsed))
+                .ToList();
+            if (accruals.Count == 0)
+                return;
+
+            var absences = (await _absenceRepository.GetAllAsync(x => x.IsActive == true && x.EmployeeId == employeeId)).ToList();
+            var now = DateTime.UtcNow;
+
+            foreach (var accrual in accruals)
+            {
+                EmployeeVacationService.Reconcile(accrual, accrual.AcquisitionEnd, absences, now.Date);
+                accrual.UpdatedAt = now;
+            }
+
+            _accrualRepository.UpdateRange(accruals);
+            await _accrualRepository.CommitAsync();
         }
 
         /// <summary>
