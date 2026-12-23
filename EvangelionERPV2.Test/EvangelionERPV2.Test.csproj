@@ -33,6 +33,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\EvangelionERPV2.Web\EvangelionERPV2.Web.csproj" />
+    <ProjectReference Include="..\EvangelionERPV2.Worker.Notification\EvangelionERPV2.Worker.Notification.csproj" />
+    <ProjectReference Include="..\EvangelionERPV2.Worker.Order\EvangelionERPV2.Worker.Order.csproj" />
     <ProjectReference Include="..\EvangelionERPV2.Worker.Email\EvangelionERPV2.Worker.Email.csproj" />
     <ProjectReference Include="..\EvangelionERPV2.Shared\EvangelionERPV2.Shared.csproj" />
   </ItemGroup>

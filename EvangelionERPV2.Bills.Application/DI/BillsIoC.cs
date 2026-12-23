@@ -1,3 +1,4 @@
+using EvangelionERPV2.Shared.DI;
 using Amazon.SecretsManager;
 using EvangelionERPV2.BillsModule.Application.Configs;
 using EvangelionERPV2.BillsModule.Application.Interface;
@@ -8,7 +9,6 @@ using EvangelionERPV2.Shared.Configs;
 using EvangelionERPV2.Shared.Context;
 using EvangelionERPV2.Shared.Entities;
 using EvangelionERPV2.Shared.Utils;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Serilog;
@@ -33,12 +33,7 @@ namespace EvangelionERPV2.BillsModule.Application.DI
                 services.AddLogging();
 
                 #region DataBase
-                services.AddDbContextPool<AppDbContext>((serviceProvider, options) =>
-                {
-                    var kmsProvider = serviceProvider.GetRequiredService<AWSKMSKeyProvider>();
-                    var encryptedConnection = configuration.GetConnectionString("DefaultConnection") ?? string.Empty;
-                    options.UseSqlServer(kmsProvider.GetKMSKey(encryptedConnection));
-                });
+                services.AddAppDbContext(configuration);
                 #endregion
 
                 #region Mapper

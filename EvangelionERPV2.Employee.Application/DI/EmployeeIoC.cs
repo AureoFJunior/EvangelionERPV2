@@ -1,6 +1,6 @@
+using EvangelionERPV2.Shared.DI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Configuration;
-using Microsoft.EntityFrameworkCore;
 using Serilog;
 using EvangelionERPV2.Shared.Configs;
 using EvangelionERPV2.EmployeeModule.Domain.Interface;
@@ -33,11 +33,7 @@ namespace EvangelionERPV2.EmployeeModule.Application.DI
                 services.AddLogging();
 
                 #region DataBase
-                services.AddDbContextPool<AppDbContext>((serviceProvider, options) =>
-                {
-                    var kmsProvider = serviceProvider.GetRequiredService<AWSKMSKeyProvider>();
-                    options.UseSqlServer(kmsProvider.GetKMSKey(configuration.GetConnectionString("DefaultConnection") ?? string.Empty));
-                });
+                services.AddAppDbContext(configuration);
 
                 #endregion
 
