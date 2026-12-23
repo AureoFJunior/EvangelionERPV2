@@ -331,18 +331,12 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
             accrual.EntitledDays = VacationEntitlement.EntitledDaysFor(faltas);
 
             var taken = absences
-                .Where(x => x.IsActive == true
-                            && x.Type == (int)EnumEmployeeAbsenceType.Vacation
-                            && x.StartDate.Date >= accrual.AcquisitionEnd.Date
-                            && x.StartDate.Date <= accrual.ConcessionDeadline.Date)
+                .Where(x => SpendsDaysOf(accrual, x))
                 .Sum(x => ElapsedDays(x, today));
 
             var booked = absences
-                .Where(x => x.IsActive == true
-                            && x.Type == (int)EnumEmployeeAbsenceType.Vacation
-                            && x.StartDate.Date >= accrual.AcquisitionEnd.Date
-                            && x.StartDate.Date <= accrual.ConcessionDeadline.Date)
-                .Sum(x => (x.EndDate.Date - x.StartDate.Date).Days + 1);
+                .Where(x => SpendsDaysOf(accrual, x))
+                .Sum(DaysOf);
 
             accrual.TakenDays = Math.Min(taken, accrual.EntitledDays);
             accrual.ScheduledDays = Math.Max(0, Math.Min(booked, accrual.EntitledDays) - accrual.TakenDays);
@@ -353,6 +347,14 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
                 ? EnumVacationAccrualStatus.Accruing
                 : StatusFor(accrual));
         }
+
+        internal static bool SpendsDaysOf(EmployeeVacationAccrual accrual, EmployeeAbsence absence) =>
+            absence.IsActive == true
+            && absence.Type == (int)EnumEmployeeAbsenceType.Vacation
+            && absence.StartDate.Date >= accrual.AcquisitionEnd.Date
+            && absence.StartDate.Date <= accrual.ConcessionDeadline.Date;
+
+        internal static int DaysOf(EmployeeAbsence absence) => (absence.EndDate.Date - absence.StartDate.Date).Days + 1;
 
         private static int ElapsedDays(EmployeeAbsence absence, DateTime today)
         {

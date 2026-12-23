@@ -408,6 +408,42 @@ namespace EvangelionERPV2.Test.Resilience
         }
 
         [Fact]
+        public async Task ADirectVacationAbsence_CannotTakeMoreDaysThanRemain()
+        {
+            await SeedAsync();
+            await Vacations().SellDaysAsync(_accrualId, _enterpriseId, 5, requestedOn: Today.AddMonths(-12));
+            var absence = await Absences().CreateAsync(NewVacation(40, 14));
+
+            var refused = await Assert.ThrowsAsync<InsertDatabaseException>(() => Absences().CreateAsync(NewVacation(60, 12)));
+            Assert.Contains("Only 11 day(s) remain", refused.Message);
+
+            absence.EndDate = absence.StartDate.AddDays(25);
+            refused = await Assert.ThrowsAsync<InsertDatabaseException>(() => Absences().UpdateAsync(absence));
+            Assert.Contains("Only 25 day(s) remain", refused.Message);
+            await AssertBookedAsync(14);
+
+            absence.EndDate = absence.StartDate.AddDays(24);
+            await Absences().UpdateAsync(absence);
+            await AssertBookedAsync(25);
+        }
+
+        [Fact]
+        public async Task AVacationAlreadyOverItsAccrual_CanStillBeShortened()
+        {
+            await SeedAsync();
+            var absence = NewVacation(40, 40);
+            absence.Id = Guid.NewGuid();
+            await _database.SeedAsync(absence);
+
+            absence.EndDate = absence.StartDate.AddDays(34);
+            await Absences().UpdateAsync(absence);
+            Assert.Equal(absence.EndDate, (await _context.EmployeeAbsence.AsNoTracking().SingleAsync()).EndDate);
+
+            absence.EndDate = absence.StartDate.AddDays(35);
+            await Assert.ThrowsAsync<InsertDatabaseException>(() => Absences().UpdateAsync(absence));
+        }
+
+        [Fact]
         public async Task AFaltaDuringAVacation_IsStillRecorded()
         {
             await SeedAsync();

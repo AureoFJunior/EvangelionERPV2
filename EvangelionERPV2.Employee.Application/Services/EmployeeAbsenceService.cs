@@ -74,7 +74,7 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
                     EmployeeAbsence existentAbsence = await LoadLockedAsync(absence.Id);
 
                     if (IsVacation(absence))
-                        await ReserveVacationAsync(absence);
+                        await ReserveVacationAsync(absence, existentAbsence);
 
                     absence.Cid = string.IsNullOrWhiteSpace(plainCid)
                         ? (absence.Type == (int)EnumEmployeeAbsenceType.Atestado ? existentAbsence.Cid : null)
@@ -149,22 +149,38 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
         }
 
         /// <summary>
-        /// Refuses days another férias already takes: the ledger adds up both, so the same day would be
-        /// spent twice.
+        /// Refuses days another férias already takes, and more days than the accrual that pays for them has
+        /// left. A stored férias may always keep or give back the days it holds.
         /// </summary>
-        private async Task ReserveVacationAsync(EmployeeAbsence absence)
+        private async Task ReserveVacationAsync(EmployeeAbsence absence, EmployeeAbsence? stored = null)
         {
-            var overlapping = await _absenceRepository.GetAllAsync(
-                x => x.IsActive == true
-                     && x.Id != absence.Id
-                     && x.EmployeeId == absence.EmployeeId
-                     && x.Type == (int)EnumEmployeeAbsenceType.Vacation
-                     && x.StartDate <= absence.EndDate
-                     && x.EndDate >= absence.StartDate);
+            var others = (await _absenceRepository.GetAllAsync(
+                    x => x.IsActive == true && x.Id != absence.Id && x.EmployeeId == absence.EmployeeId))
+                .ToList();
 
-            if (overlapping.Any())
+            if (others.Any(x => IsVacation(x) && x.StartDate <= absence.EndDate && x.EndDate >= absence.StartDate))
                 throw new InsertDatabaseException("The férias period overlaps another period already scheduled for this employee.");
+
+            var days = EmployeeVacationService.DaysOf(absence);
+
+            foreach (var accrual in await OpenAccrualsAsync(absence.EmployeeId))
+            {
+                if (!EmployeeVacationService.SpendsDaysOf(accrual, absence))
+                    continue;
+
+                if (stored != null && EmployeeVacationService.SpendsDaysOf(accrual, stored) && days <= EmployeeVacationService.DaysOf(stored))
+                    continue;
+
+                EmployeeVacationService.Reconcile(accrual, accrual.AcquisitionEnd, others, DateTime.UtcNow.Date);
+                if (days > accrual.RemainingDays)
+                    throw new InsertDatabaseException($"Only {Math.Max(0, accrual.RemainingDays)} day(s) remain on this período aquisitivo.");
+            }
         }
+
+        private async Task<List<EmployeeVacationAccrual>> OpenAccrualsAsync(Guid employeeId) =>
+            (await _accrualRepository.GetAllAsync(
+                x => x.IsActive == true && x.EmployeeId == employeeId && x.Status != (int)EnumVacationAccrualStatus.Lapsed))
+            .ToList();
 
         /// <summary>
         /// Brings the locked accruals up to date with the absences just written, the way a ledger refresh
@@ -172,9 +188,7 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
         /// </summary>
         private async Task RecountAccrualsAsync(Guid employeeId)
         {
-            var accruals = (await _accrualRepository.GetAllAsync(
-                    x => x.IsActive == true && x.EmployeeId == employeeId && x.Status != (int)EnumVacationAccrualStatus.Lapsed))
-                .ToList();
+            var accruals = await OpenAccrualsAsync(employeeId);
             if (accruals.Count == 0)
                 return;
 
