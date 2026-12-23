@@ -180,9 +180,7 @@ namespace EvangelionERPV2.BillsModule.Application.Services
 
             await ExecuteInTransactionAsync(async () =>
             {
-                var existing = await _payableBillRepository.GetByIdAsync(payableBill.Id);
-                if (existing == null || existing.EnterpriseId != enterpriseId || existing.IsActive != true)
-                    throw new NotFoundDatabaseException($"{nameof(PayableBill)} was not found in database.");
+                var existing = await LoadForChangeAsync(payableBill.Id, enterpriseId);
 
                 if (existing.RefundedAt.HasValue)
                     throw new InsertDatabaseException("Payable bill is refunded and cannot be edited.");
@@ -254,9 +252,7 @@ namespace EvangelionERPV2.BillsModule.Application.Services
 
             await ExecuteInTransactionAsync(async () =>
             {
-                var existing = await _payableBillRepository.GetByIdAsync(id);
-                if (existing == null || existing.EnterpriseId != enterpriseId || existing.IsActive != true)
-                    throw new NotFoundDatabaseException($"{nameof(PayableBill)} was not found in database.");
+                var existing = await LoadForChangeAsync(id, enterpriseId);
 
                 if (existing.RefundedAt.HasValue)
                     throw new InsertDatabaseException("Refunded payable bills cannot receive products.");
@@ -323,17 +319,7 @@ namespace EvangelionERPV2.BillsModule.Application.Services
 
             await ExecuteInTransactionAsync(async () =>
             {
-                var existing = await _payableBillRepository.GetByIdAsync(id);
-
-                // A vacation pay run rewrites every bill of its accrual, so it must finish before this one is read.
-                if (existing?.EmployeeVacationAccrualId is { } accrualId)
-                {
-                    await _accrualRepository.LockForUpdateAsync(accrualId);
-                    existing = await _payableBillRepository.GetByIdAsync(id);
-                }
-
-                if (existing == null || existing.EnterpriseId != enterpriseId || existing.IsActive != true)
-                    throw new NotFoundDatabaseException($"{nameof(PayableBill)} was not found in database.");
+                var existing = await LoadForChangeAsync(id, enterpriseId);
 
                 if (existing.RefundedAt.HasValue)
                     throw new InsertDatabaseException("Payable bill was already refunded.");
@@ -536,9 +522,7 @@ namespace EvangelionERPV2.BillsModule.Application.Services
 
             await ExecuteInTransactionAsync(async () =>
             {
-                var existing = await _payableBillRepository.GetByIdAsync(id);
-                if (existing == null || existing.EnterpriseId != enterpriseId || existing.IsActive != true)
-                    throw new NotFoundDatabaseException($"{nameof(PayableBill)} was not found in database.");
+                var existing = await LoadForChangeAsync(id, enterpriseId);
 
                 await AssertPeriodOpenAsync(enterpriseId, existing.DueDate, "This payable bill");
 
@@ -601,6 +585,25 @@ namespace EvangelionERPV2.BillsModule.Application.Services
             var deleted = await GetByIdAsync(id, enterpriseId);
             return deleted ?? deletedEntity
                 ?? throw new InsertDatabaseException("Payable bill deletion failed.");
+        }
+
+        /// <summary>
+        /// Reads the bill to change. A vacation pay run rewrites every bill of its accrual, so a vacation
+        /// bill is read again once the accrual is locked.
+        /// </summary>
+        private async Task<PayableBill> LoadForChangeAsync(Guid id, Guid enterpriseId)
+        {
+            var bill = Require(await _payableBillRepository.GetByIdAsync(id));
+            if (bill.EmployeeVacationAccrualId is not { } accrualId)
+                return bill;
+
+            await _accrualRepository.LockForUpdateAsync(accrualId);
+            return Require(await _payableBillRepository.GetByIdAsync(id));
+
+            PayableBill Require(PayableBill? found) =>
+                found != null && found.EnterpriseId == enterpriseId && found.IsActive == true
+                    ? found
+                    : throw new NotFoundDatabaseException($"{nameof(PayableBill)} was not found in database.");
         }
 
         private async Task ExecuteInTransactionAsync(Func<Task> operation)

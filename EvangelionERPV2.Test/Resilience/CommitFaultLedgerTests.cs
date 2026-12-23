@@ -219,33 +219,56 @@ namespace EvangelionERPV2.Test.Resilience
             await AssertBookedAsync(0);
         }
 
-        [Fact]
-        public async Task ARefundOfAVacationBill_WaitsForTheAccrualLock()
+        public enum BillChange { Edit, Delete, Refund }
+
+        [Theory]
+        [InlineData(BillChange.Edit)]
+        [InlineData(BillChange.Delete)]
+        [InlineData(BillChange.Refund)]
+        public async Task AChangeToAVacationBill_WaitsForTheAccrualLock(BillChange change)
         {
             await SeedAsync();
-            var billId = Guid.NewGuid();
-            await _database.SeedAsync(
-                new PayableBill
-                {
-                    Id = billId, EnterpriseId = _enterpriseId, Description = "Férias", Amount = 20m, DueDate = Today, IsActive = true,
-                    BillType = (int)EnumPayableBillType.Vacation, EmployeeVacationAccrualId = _accrualId
-                },
-                new PayableBillProduct
-                {
-                    Id = Guid.NewGuid(), PayableBillId = billId, ProductId = _productId, Quantity = 2m, UnitValue = 10m, LineAmount = 20m, IsActive = true
-                });
-            var rival = _database.CreateContext();
-            Task<PayableBill>? refund = null;
-
-            await new Repository<EmployeeVacationAccrual>(rival).ExecuteInTransactionAsync(async () =>
+            var bill = NewVacationBill(20m, dueIn: 0);
+            await _database.SeedAsync(bill, new PayableBillProduct
             {
-                await new Repository<EmployeeVacationAccrual>(rival).LockForUpdateAsync(_accrualId);
-                refund = Task.Run(() => PayableBills(_database.CreateContext()).RefundAsync(billId, _enterpriseId, "Devolvido"));
-                Assert.NotSame(refund, await Task.WhenAny(refund, Task.Delay(1500)));
+                Id = Guid.NewGuid(), PayableBillId = bill.Id, ProductId = _productId, Quantity = 2m, UnitValue = 10m, LineAmount = 20m, IsActive = true
+            });
+            var rival = new Repository<EmployeeVacationAccrual>(_database.CreateContext());
+            Task<PayableBill>? changed = null;
+
+            await rival.ExecuteInTransactionAsync(async () =>
+            {
+                await rival.LockForUpdateAsync(_accrualId);
+                changed = Task.Run(() => ChangeAsync(PayableBills(_database.CreateContext()), bill.Id, change));
+                Assert.NotSame(changed, await Task.WhenAny(changed, Task.Delay(1500)));
             });
 
-            Assert.NotNull((await refund!).RefundedAt);
+            await changed!;
+            var stored = await _context.PayableBill.AsNoTracking().SingleAsync();
+            Assert.Equal(change == BillChange.Edit, stored.Description == "Editada");
+            Assert.Equal(change != BillChange.Delete, stored.IsActive);
+            Assert.Equal(change == BillChange.Refund, stored.RefundedAt.HasValue);
         }
+
+        private async Task<PayableBill> ChangeAsync(PayableBillService bills, Guid billId, BillChange change)
+        {
+            if (change == BillChange.Delete)
+                return await bills.DeleteAsync(billId, _enterpriseId);
+            if (change == BillChange.Refund)
+                return await bills.RefundAsync(billId, _enterpriseId, "Devolvido");
+
+            return await bills.UpdateAsync(new PayableBill
+            {
+                Id = billId, Description = "Editada", DueDate = Today, Amount = 20m, BillType = (int)EnumPayableBillType.Vacation
+            }, _enterpriseId);
+        }
+
+        private PayableBill NewVacationBill(decimal gross, int dueIn, bool isPaid = false) => new()
+        {
+            Id = Guid.NewGuid(), EnterpriseId = _enterpriseId, Description = "Férias", Amount = gross, GrossAmount = gross,
+            DueDate = Today.AddDays(dueIn), IsPaid = isPaid, PaidAt = isPaid ? Today : null, IsActive = true,
+            BillType = (int)EnumPayableBillType.Vacation, EmployeeVacationAccrualId = _accrualId
+        };
 
         [Fact]
         public async Task ADirectVacationAbsenceThatLosesTheRace_IsCheckedAgainstTheBooking()
