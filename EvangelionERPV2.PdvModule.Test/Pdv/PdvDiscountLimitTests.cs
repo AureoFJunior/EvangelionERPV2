@@ -1,3 +1,4 @@
+using EvangelionERPV2.TestSupport;
 using EvangelionERPV2.OrderModule.Application.Interface;
 using EvangelionERPV2.PdvModule.Application.Interface;
 using EvangelionERPV2.PdvModule.Application.Services;
@@ -395,15 +396,17 @@ namespace EvangelionERPV2.PdvModule.Test
             Assert.Equal(isAccepted ? null : PdvSaleSyncResultDTO.DiscountApprovalRequired, (await SyncAsync(sale)).RejectCode);
         }
 
-        [Fact]
-        public async Task ASaleWhoseEveryUnitIsReplayedOnce_IsRecordedOnce()
+        [Theory]
+        [InlineData(CommitFault.RolledBack)]
+        [InlineData(CommitFault.AcknowledgementLost)]
+        public async Task ASaleWhoseCommitsFail_IsRecordedOnce(CommitFault fault)
         {
             await SeedAsync(0);
             var sale = Sale(100m, 0m);
 
-            _database.Commits.IsOn = true;
+            _database.Commits.Fault = fault;
             var result = await SyncAsync(sale);
-            _database.Commits.IsOn = false;
+            _database.Commits.Fault = CommitFault.None;
 
             Assert.Equal((int)EnumPdvSaleStatus.Synced, result.Status);
             Assert.True(_database.Commits.Failed > 0);

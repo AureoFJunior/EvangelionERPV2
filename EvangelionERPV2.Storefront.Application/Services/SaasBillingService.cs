@@ -267,7 +267,7 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
         catch (Exception exception) when (exception is StripeException or FormatException)
         { throw new StripeWebhookSignatureException("Invalid Stripe signature.", exception); }
 
-        await context.InTransactionAsync(async (transaction, token) =>
+        await context.InTransactionAsync(async (commit, token) =>
         {
             var processed = new SaasStripeWebhookEvent { Id = Guid.NewGuid(), StripeEventId = stripeEvent.Id,
                 Type = stripeEvent.Type, ProcessedAtUtc = DateTime.UtcNow };
@@ -374,7 +374,7 @@ public sealed class SaasBillingService(AppDbContext context, AWSKMSKeyProvider s
             }
 
             await context.SaveChangesAsync(token);
-            await transaction.CommitAsync(token);
+            await commit();
         }, cancellationToken);
     }
 

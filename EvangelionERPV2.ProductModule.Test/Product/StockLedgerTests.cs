@@ -1,3 +1,4 @@
+using EvangelionERPV2.TestSupport;
 using Amazon.SecretsManager;
 using Amazon.SecretsManager.Model;
 using EvangelionERPV2.ProductModule.Application.Interface;
@@ -116,9 +117,10 @@ namespace EvangelionERPV2.ProductModule.Test
         }
 
         [Theory]
-        [InlineData(false)]
-        [InlineData(true)]
-        public async Task CreateAsync_WithOpeningQuantity_RecordsTheOpeningStockOnce(bool replayed)
+        [InlineData(CommitFault.None)]
+        [InlineData(CommitFault.RolledBack)]
+        [InlineData(CommitFault.AcknowledgementLost)]
+        public async Task CreateAsync_WithOpeningQuantity_RecordsTheOpeningStockOnce(CommitFault fault)
         {
             var context = _database.CreateContext();
             var service = CreateService(context);
@@ -127,14 +129,33 @@ namespace EvangelionERPV2.ProductModule.Test
                 UnitOfMeasure = nameof(EnumUnitOfMeasure.Unit),
                 IsActive = true
             };
-            _database.Commits.IsOn = replayed;
+            _database.Commits.Fault = fault;
 
             var created = await service.CreateAsync(new ProductPicture { Product = product, File = string.Empty });
 
-            _database.Commits.IsOn = false;
-            Assert.Equal(replayed, _database.Commits.Failed > 0);
+            _database.Commits.Fault = CommitFault.None;
+            Assert.Equal(fault != CommitFault.None, _database.Commits.Failed > 0);
             Assert.Equal(6m, await ReadStockAsync(context, created.Id));
             Assert.Equal(6m, Assert.Single(await ReadMovementsAsync(context)).Quantity);
+        }
+
+        [Theory]
+        [InlineData(CommitFault.RolledBack)]
+        [InlineData(CommitFault.AcknowledgementLost)]
+        public async Task ApplyStockMovementAsync_WhenTheCommitFails_MovesTheStockOnce(CommitFault fault)
+        {
+            var context = _database.CreateContext();
+            var service = CreateService(context);
+            var enterpriseId = Guid.NewGuid();
+            var productId = await SeedProductAsync(context, enterpriseId, "Pens", 10m);
+
+            _database.Commits.Fault = fault;
+            var movement = await service.ApplyStockMovementAsync(productId, enterpriseId, -3m, EnumStockMovementType.Sale, null);
+            _database.Commits.Fault = CommitFault.None;
+
+            Assert.Equal(1, _database.Commits.Failed);
+            Assert.Equal(7m, await ReadStockAsync(context, productId));
+            Assert.Equal(movement.Id, Assert.Single(await ReadMovementsAsync(context)).Id);
         }
 
         [Theory]

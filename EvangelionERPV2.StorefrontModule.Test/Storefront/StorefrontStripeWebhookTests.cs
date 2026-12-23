@@ -1,3 +1,4 @@
+using EvangelionERPV2.TestSupport;
 using EvangelionERPV2.Shared.Entities;
 using EvangelionERPV2.Shared.Enums;
 using EvangelionERPV2.StorefrontModule.Application.DTOs;
@@ -74,9 +75,10 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task PaidWebhook_TransfersToTheStoreThatShipped_AndKeepsAPendingRefundForTheOutOfStockStore(bool replayed)
+    [InlineData(CommitFault.None)]
+    [InlineData(CommitFault.RolledBack)]
+    [InlineData(CommitFault.AcknowledgementLost)]
+    public async Task PaidWebhook_TransfersToTheStoreThatShipped_AndKeepsAPendingRefundForTheOutOfStockStore(CommitFault fault)
     {
         var (aurora, traco, checkout) = await StripeCheckoutAsync(penStockAtPayment: 0);
         TransfersSucceed();
@@ -84,7 +86,7 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
             .ReturnsAsync(new StripeRefundSnapshot("re_traco", "pending", checkout.Id.ToString()));
         Delivers("paid", Paid(checkout));
 
-        _database.Commits.IsOn = replayed;
+        _database.Commits.Fault = fault;
         await Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None);
 
         using var context = _database.CreateContext();
@@ -95,7 +97,7 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
         var refund = await context.StorefrontPaymentRefunds.SingleAsync();
         Assert.Equal((traco.Id, "re_traco", "pending", 13600L), (refund.EnterpriseId, refund.StripeRefundId, refund.Status, refund.AmountMinor));
         Assert.Equal([aurora.Id], await context.Order.Select(o => o.EnterpriseId!.Value).ToListAsync());
-        Assert.Equal(replayed, _database.Commits.Failed > 0);
+        Assert.Equal(fault != CommitFault.None, _database.Commits.Failed > 0);
     }
 
     [Fact]
@@ -405,15 +407,16 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task DuplicateDelivery_IsAcknowledgedWithoutSettlingTwice(bool replayed)
+    [InlineData(CommitFault.None)]
+    [InlineData(CommitFault.RolledBack)]
+    [InlineData(CommitFault.AcknowledgementLost)]
+    public async Task DuplicateDelivery_IsAcknowledgedWithoutSettlingTwice(CommitFault fault)
     {
         var (_, _, checkout) = await StripeCheckoutAsync();
         TransfersSucceed();
         Delivers("paid", Paid(checkout));
 
-        _database.Commits.IsOn = replayed;
+        _database.Commits.Fault = fault;
         await Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None);
         await Service().HandleStripeWebhookAsync("paid", "sig", CancellationToken.None);
 
@@ -423,7 +426,7 @@ public sealed class StorefrontStripeWebhookTests : IDisposable
         Assert.Equal(1, (await context.StorefrontCheckout.SingleAsync()).SettleAttempts);
         _stripe.Verify(provider => provider.CreateTransferAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<string>(),
             It.IsAny<long>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
-        Assert.Equal(replayed, _database.Commits.Failed > 0);
+        Assert.Equal(fault != CommitFault.None, _database.Commits.Failed > 0);
     }
 
     [Fact]

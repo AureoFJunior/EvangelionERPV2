@@ -1,3 +1,4 @@
+using EvangelionERPV2.TestSupport;
 using EvangelionERPV2.Shared.Entities;
 using EvangelionERPV2.StorefrontModule.Application.DTOs;
 using EvangelionERPV2.StorefrontModule.Application.Services;
@@ -28,9 +29,10 @@ public sealed class StorefrontPaymentMethodTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Setup_IsIdempotentAndBindsAliasAndConsentToPendingIntent(bool replayed)
+    [InlineData(CommitFault.None)]
+    [InlineData(CommitFault.RolledBack)]
+    [InlineData(CommitFault.AcknowledgementLost)]
+    public async Task Setup_IsIdempotentAndBindsAliasAndConsentToPendingIntent(CommitFault fault)
     {
         var requestId = Guid.NewGuid();
         var intent = new StripeSetupIntentSnapshot("seti_test", "seti_test_secret", "cus_test", "requires_payment_method", null);
@@ -40,7 +42,7 @@ public sealed class StorefrontPaymentMethodTests : IDisposable
         stripe.Setup(provider => provider.GetSetupIntentAsync("seti_test", It.IsAny<CancellationToken>())).ReturnsAsync(intent);
 
         var service = database.CreatePaymentMethodService(stripe.Object);
-        database.Commits.IsOn = replayed;
+        database.Commits.Fault = fault;
         var first = await service.SetupAsync(Request(requestId, "  Cartão pessoal  ", consent: true), CancellationToken.None);
         var replay = await service.SetupAsync(Request(requestId, "Cartão pessoal", consent: true), CancellationToken.None);
         var changedName = Request(requestId, "Outro cartão", consent: true);
@@ -50,7 +52,7 @@ public sealed class StorefrontPaymentMethodTests : IDisposable
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.SetupAsync(changedName, CancellationToken.None));
         stripe.Verify(provider => provider.CreateCustomerAsync(ShopperId, It.IsAny<CancellationToken>()), Times.Once);
         stripe.Verify(provider => provider.CreateSetupIntentAsync("cus_test", ShopperId, requestId, It.IsAny<CancellationToken>()), Times.Once);
-        Assert.Equal(replayed, database.Commits.Failed > 0);
+        Assert.Equal(fault != CommitFault.None, database.Commits.Failed > 0);
     }
 
     [Fact]
@@ -81,9 +83,10 @@ public sealed class StorefrontPaymentMethodTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Confirm_RequiresSucceededIntentAndMatchingCustomerThenPersistsOnce(bool replayed)
+    [InlineData(CommitFault.None)]
+    [InlineData(CommitFault.RolledBack)]
+    [InlineData(CommitFault.AcknowledgementLost)]
+    public async Task Confirm_RequiresSucceededIntentAndMatchingCustomerThenPersistsOnce(CommitFault fault)
     {
         var requestId = Guid.NewGuid();
         var pending = new StripeSetupIntentSnapshot("seti_test", "seti_secret", "cus_test", "requires_payment_method", null);
@@ -97,7 +100,7 @@ public sealed class StorefrontPaymentMethodTests : IDisposable
         stripe.Setup(provider => provider.SetAllowRedisplayAsync("pm_test", It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
 
         var service = database.CreatePaymentMethodService(stripe.Object);
-        database.Commits.IsOn = replayed;
+        database.Commits.Fault = fault;
         await service.SetupAsync(Request(requestId, "Cartão pessoal", consent: true), CancellationToken.None);
         var created = await service.ConfirmAsync(new StorefrontPaymentConfirmRequestDTO(ShopperId, "seti_test"), CancellationToken.None);
         var replay = await service.ConfirmAsync(new StorefrontPaymentConfirmRequestDTO(ShopperId, "seti_test"), CancellationToken.None);
@@ -110,13 +113,14 @@ public sealed class StorefrontPaymentMethodTests : IDisposable
         Assert.Single(listed.Methods);
         stripe.Verify(provider => provider.GetPaymentMethodAsync("pm_test", It.IsAny<CancellationToken>()), Times.Once);
         stripe.Verify(provider => provider.SetAllowRedisplayAsync("pm_test", It.IsAny<CancellationToken>()), Times.Once);
-        Assert.Equal(replayed, database.Commits.Failed > 0);
+        Assert.Equal(fault != CommitFault.None, database.Commits.Failed > 0);
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task DefaultAndRemove_AreShopperScopedAndPromoteNextMethod(bool replayed)
+    [InlineData(CommitFault.None)]
+    [InlineData(CommitFault.RolledBack)]
+    [InlineData(CommitFault.AcknowledgementLost)]
+    public async Task DefaultAndRemove_AreShopperScopedAndPromoteNextMethod(CommitFault fault)
     {
         var first = Card(ShopperId, "pm_first", "Visa", "1111", isDefault: true, createdAt: DateTime.UtcNow.AddMinutes(-1));
         var second = Card(ShopperId, "pm_second", "Mastercard", "2222", isDefault: false, createdAt: DateTime.UtcNow);
@@ -125,7 +129,7 @@ public sealed class StorefrontPaymentMethodTests : IDisposable
         stripe.Setup(provider => provider.DetachPaymentMethodAsync("pm_second", It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
 
         var service = database.CreatePaymentMethodService(stripe.Object);
-        database.Commits.IsOn = replayed;
+        database.Commits.Fault = fault;
         Assert.False(await service.SetDefaultAsync(Guid.NewGuid(), second.Id, CancellationToken.None));
         Assert.True(await service.SetDefaultAsync(ShopperId, second.Id, CancellationToken.None));
         Assert.True(await service.RemoveAsync(Guid.NewGuid(), second.Id, CancellationToken.None));
@@ -136,13 +140,14 @@ public sealed class StorefrontPaymentMethodTests : IDisposable
         Assert.Equal(first.Id, listed.Methods[0].Id);
         Assert.True(listed.Methods[0].IsDefault);
         stripe.Verify(provider => provider.DetachPaymentMethodAsync("pm_second", It.IsAny<CancellationToken>()), Times.Once);
-        Assert.Equal(replayed, database.Commits.Failed > 0);
+        Assert.Equal(fault != CommitFault.None, database.Commits.Failed > 0);
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RemoveAll_FailurePreservesRowsAndRetryCleansEvenWhenFeatureFlagIsOff(bool replayed)
+    [InlineData(CommitFault.None)]
+    [InlineData(CommitFault.RolledBack)]
+    [InlineData(CommitFault.AcknowledgementLost)]
+    public async Task RemoveAll_FailurePreservesRowsAndRetryCleansEvenWhenFeatureFlagIsOff(CommitFault fault)
     {
         var payment = Card(ShopperId, "pm_test", "Visa", "4242", isDefault: true, createdAt: DateTime.UtcNow);
         var profile = new StorefrontPaymentProfile
@@ -165,7 +170,7 @@ public sealed class StorefrontPaymentMethodTests : IDisposable
         stripe.Setup(provider => provider.DeleteCustomerAsync("cus_test", It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
 
         var service = database.CreatePaymentMethodService(stripe.Object, enabled: false);
-        database.Commits.IsOn = replayed;
+        database.Commits.Fault = fault;
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.RemoveAllAsync(ShopperId, CancellationToken.None));
         using (var context = database.CreateContext())
         {
@@ -185,7 +190,7 @@ public sealed class StorefrontPaymentMethodTests : IDisposable
 
         stripe.Verify(provider => provider.DetachPaymentMethodAsync("pm_test", It.IsAny<CancellationToken>()), Times.Exactly(2));
         stripe.Verify(provider => provider.DeleteCustomerAsync("cus_test", It.IsAny<CancellationToken>()), Times.Once);
-        Assert.Equal(replayed, database.Commits.Failed > 0);
+        Assert.Equal(fault != CommitFault.None, database.Commits.Failed > 0);
     }
 
     private static StorefrontPaymentSetupRequestDTO Request(Guid requestId, string? name, bool consent) =>

@@ -1,0 +1,273 @@
+using Amazon.SecretsManager;
+using EvangelionERPV2.BillsModule.Application.Services;
+using EvangelionERPV2.EmployeeModule.Application.Services;
+using EvangelionERPV2.OrderModule.Application.Interface;
+using EvangelionERPV2.OrderModule.Application.Services;
+using EvangelionERPV2.OrderModule.Domain.Repositories;
+using EvangelionERPV2.ProductModule.Application.Interface;
+using EvangelionERPV2.ProductModule.Application.Services;
+using EvangelionERPV2.Shared.Context;
+using EvangelionERPV2.Shared.DTOs;
+using EvangelionERPV2.Shared.Entities;
+using EvangelionERPV2.Shared.Enums;
+using EvangelionERPV2.Shared.Repositories;
+using EvangelionERPV2.Shared.Utils;
+using EvangelionERPV2.TestSupport;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Distributed;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Options;
+using Moq;
+
+namespace EvangelionERPV2.Test.Resilience
+{
+    /// <summary>
+    /// Every unit that writes money, stock or days, run while its commits fail: once rolled back and
+    /// replayed, once committed with the acknowledgement lost. Either way it lands exactly once.
+    /// </summary>
+    public sealed class CommitFaultLedgerTests : IDisposable
+    {
+        private static readonly DateTime Today = DateTime.UtcNow.Date;
+
+        private readonly LedgerTestDatabase _database = new();
+        private readonly AppDbContext _context;
+        private readonly Guid _enterpriseId = Guid.NewGuid();
+        private readonly Guid _productId = Guid.NewGuid();
+        private readonly Guid _employeeId = Guid.NewGuid();
+        private readonly Guid _accrualId = Guid.NewGuid();
+
+        public CommitFaultLedgerTests() => _context = _database.CreateContext();
+
+        public void Dispose() => _database.Dispose();
+
+        public static TheoryData<CommitFault> Faults => new(CommitFault.RolledBack, CommitFault.AcknowledgementLost);
+
+        [Theory]
+        [MemberData(nameof(Faults))]
+        public async Task ASupplierBillWithReceipt_BooksTheBillTheStockAndTheBalanceOnce(CommitFault fault)
+        {
+            await SeedAsync();
+
+            await UnderAsync(fault, () => PayableBills().CreateWithReceiptAsync(NewBill()));
+
+            Assert.Equal(20m, Assert.Single(await _context.PayableBill.AsNoTracking().ToListAsync()).Amount);
+            Assert.Single(await _context.PayableBillProduct.AsNoTracking().ToListAsync());
+            await AssertStockAsync(12m, movements: 1);
+            await AssertBalanceAsync(-20m);
+        }
+
+        [Theory]
+        [MemberData(nameof(Faults))]
+        public async Task AnExistingBill_IsPaidReceivedAndRefundedOnce(CommitFault fault)
+        {
+            await SeedAsync();
+            var bill = NewBill();
+            bill.IsPaid = false;
+            bill = await PayableBills().CreateAsync(bill);
+
+            await UnderAsync(fault, () => PayableBills().MarkProductsReceivedAsync(bill.Id, _enterpriseId));
+            await AssertStockAsync(12m, movements: 1);
+
+            var paid = await PayableBills().GetByIdAsync(bill.Id, _enterpriseId);
+            paid!.IsPaid = true;
+            paid.Items = null;
+            await UnderAsync(fault, () => PayableBills().UpdateAsync(paid, _enterpriseId));
+            await AssertBalanceAsync(-20m);
+
+            await UnderAsync(fault, () => PayableBills().RefundAsync(bill.Id, _enterpriseId, "Devolvido"));
+            await AssertStockAsync(10m, movements: 2);
+            await AssertBalanceAsync(0m);
+        }
+
+        [Theory]
+        [MemberData(nameof(Faults))]
+        public async Task APayrollRun_BillsEachEmployeeOnce(CommitFault fault)
+        {
+            await SeedAsync();
+            var month = Today.AddMonths(-1);
+
+            var run = await UnderAsync(fault, () => Payroll().GeneratePayrollAsync(_enterpriseId, month.Year, month.Month));
+
+            Assert.Single(run);
+            Assert.Single(await _context.PayableBill.AsNoTracking().ToListAsync());
+            Assert.Single(await _context.PayrollBillDetail.AsNoTracking().ToListAsync());
+        }
+
+        [Theory]
+        [MemberData(nameof(Faults))]
+        public async Task AVacation_IsBookedAndPaidOnce(CommitFault fault)
+        {
+            await SeedAsync();
+            var start = Today.AddDays(40);
+
+            var accrual = await UnderAsync(fault, () => Vacations().ScheduleAsync(_accrualId, _enterpriseId, start, 14));
+
+            Assert.Equal(14, accrual.ScheduledDays);
+            Assert.Equal(14, (await _context.EmployeeVacationAccrual.AsNoTracking().SingleAsync()).ScheduledDays);
+            Assert.Single(await _context.EmployeeAbsence.AsNoTracking().ToListAsync());
+
+            Assert.Single(await UnderAsync(fault, () => VacationPay().GenerateAsync(_enterpriseId, _accrualId)));
+            Assert.Single(await _context.PayableBill.AsNoTracking().ToListAsync());
+        }
+
+        [Theory]
+        [MemberData(nameof(Faults))]
+        public async Task AnOrder_IsCreatedShippedAndRefundedOnce(CommitFault fault)
+        {
+            await SeedAsync();
+            var orders = Orders();
+
+            var order = await UnderAsync(fault, () => orders.CreateAsync(NewOrder()));
+            Assert.Equal(order.Id, Assert.Single(await _context.Order.AsNoTracking().ToListAsync()).Id);
+            Assert.Single(await _context.OrderedProduct.AsNoTracking().ToListAsync());
+            await AssertStockAsync(8m, movements: 1);
+
+            await UnderAsync(fault, () => Task.FromResult(orders.Update(
+                new Order { Id = order.Id, Status = (int)EnumOrderStatus.Paid }, _enterpriseId)));
+            await AssertBalanceAsync(20m);
+
+            await UnderAsync(fault, () => orders.RefundAsync(order.Id, _enterpriseId, "Devolvido"));
+            await AssertStockAsync(10m, movements: 2);
+            await AssertBalanceAsync(0m);
+        }
+
+        [Theory]
+        [MemberData(nameof(Faults))]
+        public async Task ADeletedOrder_LeavesTheBalanceOnce(CommitFault fault)
+        {
+            await SeedAsync();
+            var order = NewOrder();
+            order.Status = (int)EnumOrderStatus.Paid;
+            await Orders().CreateAsync(order);
+            await AssertBalanceAsync(20m);
+
+            await UnderAsync(fault, () => Task.FromResult(Orders().Delete(order.Id, _enterpriseId)));
+
+            await AssertBalanceAsync(0m);
+        }
+
+        [Theory]
+        [MemberData(nameof(Faults))]
+        public async Task AQuote_BecomesOneOrder(CommitFault fault)
+        {
+            await SeedAsync();
+            var quoteId = Guid.NewGuid();
+            await _database.SeedAsync(
+                new Quote
+                {
+                    Id = quoteId, EnterpriseId = _enterpriseId, Number = 1, TotalValue = 20m,
+                    Status = (int)EnumQuoteStatus.Sent, ValidUntil = Today.AddDays(10), IsActive = true
+                },
+                new QuoteItem { Id = Guid.NewGuid(), QuoteId = quoteId, ProductId = _productId, Quantity = 2m, UnitValue = 10m, IsActive = true });
+
+            var quote = await UnderAsync(fault, () => Quotes().ConvertAsync(quoteId, _enterpriseId, new ConvertQuoteRequestDTO()));
+
+            Assert.Equal((int)EnumQuoteStatus.Converted, quote.Status);
+            Assert.Equal(quote.ConvertedOrderId, Assert.Single(await _context.Order.AsNoTracking().ToListAsync()).Id);
+            await AssertStockAsync(8m, movements: 1);
+        }
+
+        [Fact]
+        public async Task AUnitThatReturnsWithoutCommitting_LeavesNothingBehind()
+        {
+            await SeedAsync();
+
+            var result = await _context.InTransactionAsync<int>(async (_, token) =>
+            {
+                await _context.Database.ExecuteSqlAsync($"UPDATE Product SET StorageQuantity = 0", token);
+                return 7;
+            }, CancellationToken.None);
+
+            Assert.Equal(7, result);
+            await AssertStockAsync(10m, movements: 0);
+            Assert.Empty(await _context.ProcessedMessage.AsNoTracking().ToListAsync());
+        }
+
+        private async Task<T> UnderAsync<T>(CommitFault fault, Func<Task<T>> unit)
+        {
+            var failed = _database.Commits.Failed;
+            _database.Commits.Fault = fault;
+            try
+            {
+                return await unit();
+            }
+            finally
+            {
+                _database.Commits.Fault = CommitFault.None;
+                Assert.True(_database.Commits.Failed > failed);
+            }
+        }
+
+        private async Task AssertStockAsync(decimal expected, int movements)
+        {
+            Assert.Equal(expected, (await _context.Product.AsNoTracking().SingleAsync()).StorageQuantity);
+            Assert.Equal(movements, await _context.StockMovement.CountAsync());
+        }
+
+        private async Task AssertBalanceAsync(decimal expected) =>
+            Assert.Equal(expected, (await _context.Enterprise.AsNoTracking().SingleAsync()).CurrentBalance);
+
+        private Task SeedAsync() => _database.SeedAsync(
+            new Enterprise { Id = _enterpriseId, Name = "Loja", IsActive = true },
+            new Product
+            {
+                Id = _productId, Name = "Item", EnterpriseId = _enterpriseId, DefaultValue = 10m, StorageQuantity = 10m,
+                UnitOfMeasure = nameof(EnumUnitOfMeasure.Unit), IsActive = true
+            },
+            new Employee
+            {
+                Id = _employeeId, Name = "Ana", EnterpriseId = _enterpriseId, Salary = 3000m,
+                HireDate = Today.AddMonths(-18), IsActive = true
+            },
+            new EmployeeVacationAccrual
+            {
+                Id = _accrualId, EmployeeId = _employeeId, EnterpriseId = _enterpriseId, EntitledDays = 30,
+                AcquisitionStart = Today.AddMonths(-18), AcquisitionEnd = Today.AddMonths(-6).AddDays(-1),
+                ConcessionDeadline = Today.AddMonths(6).AddDays(-1), Status = (int)EnumVacationAccrualStatus.Available, IsActive = true
+            });
+
+        private PayableBill NewBill() => new()
+        {
+            EnterpriseId = _enterpriseId, Description = "Fornecedor", DueDate = Today, IsPaid = true,
+            BillType = (int)EnumPayableBillType.ProductStock,
+            Items = [new PayableBillProduct { ProductId = _productId, Quantity = 2m, UnitValue = 10m }]
+        };
+
+        private Order NewOrder() => new()
+        {
+            EnterpriseId = _enterpriseId, Status = (int)EnumOrderStatus.Pending, PaymentScheduledDate = Today.AddDays(5), IsActive = true,
+            OrderedProduct = [new OrderedProduct { ProductId = _productId, Quantity = 2m, Value = 10m, IsActive = true }]
+        };
+
+        private Repository<T> Repository<T>() where T : BaseEntity => new(_context);
+
+        private ProductService Products() => new(Repository<Product>(), new ConfigurationBuilder().Build(),
+            new AWSKMSKeyProvider(new Mock<IAmazonSecretsManager>().Object, new ConfigurationBuilder().Build()),
+            new Mock<IProductReportGeneratorService>().Object, _context);
+
+        private PayableBillService PayableBills() => new(Repository<PayableBill>(), Repository<PayableBillProduct>(),
+            Repository<Product>(), Repository<Enterprise>(), Repository<StockMovement>(), Products(), _context);
+
+        private PayrollService Payroll() => new(Repository<EnterprisePayrollSettings>(), Repository<Employee>(),
+            Repository<EmployeeAbsence>(), Repository<PayableBill>(), Repository<PayrollBillDetail>(), PayableBills());
+
+        private EmployeeVacationService Vacations() => new(Repository<EmployeeVacationAccrual>(), Repository<EmployeeAbsence>(),
+            Repository<Employee>(), Repository<PayableBill>());
+
+        private VacationPayService VacationPay() => new(Repository<EmployeeVacationAccrual>(), Repository<Employee>(),
+            Repository<EmployeeAbsence>(), Repository<PayableBill>(), PayableBills(),
+            new VacationProvisionDrawdownService(Repository<EmployeeVacationAccrual>(), Repository<PayableBill>(), Repository<PayrollBillDetail>()));
+
+        private OrderService Orders()
+        {
+            var cache = new MemoryDistributedCache(Options.Create(new MemoryDistributedCacheOptions()));
+            return new OrderService(Repository<Order>(), new OrderRepository(_context, cache), Repository<Product>(),
+                Repository<OrderedProduct>(), Repository<Enterprise>(), Repository<Customer>(), Repository<Bill>(), Products(),
+                new Mock<IOrderRabbitMQManager>().Object, new Mock<IOrderReportGeneratorService>().Object, appDbContext: _context);
+        }
+
+        private QuoteService Quotes() => new(new QuoteRepository(_context), Repository<QuoteItem>(), Repository<Product>(),
+            Repository<Customer>(), Orders());
+    }
+}

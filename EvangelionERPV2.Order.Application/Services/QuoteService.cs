@@ -245,8 +245,11 @@ namespace EvangelionERPV2.OrderModule.Application.Services
             quote.UpdatedAt = DateTime.UtcNow;
             quote.Items = null;
 
-            _quoteRepository.Update(quote);
-            await _quoteRepository.CommitAsync(CancellationToken.None);
+            await _quoteRepository.ExecuteInTransactionAsync(async () =>
+            {
+                _quoteRepository.Update(quote);
+                await _quoteRepository.CommitAsync(CancellationToken.None);
+            }, CancellationToken.None);
 
             Log.Logger.Information(
                 "Quote {Number} converted. QuoteId={QuoteId} OrderId={OrderId}", quote.Number, quote.Id, order.Id);

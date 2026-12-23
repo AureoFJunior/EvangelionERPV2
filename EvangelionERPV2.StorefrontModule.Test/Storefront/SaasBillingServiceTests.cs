@@ -1,3 +1,4 @@
+using EvangelionERPV2.TestSupport;
 using System.Security.Cryptography;
 using System.Text;
 using Amazon.SecretsManager;
@@ -126,21 +127,22 @@ public sealed class SaasBillingServiceTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Webhook_OlderEventArrivingLateDoesNotOverwriteNewerState(bool replayed)
+    [InlineData(CommitFault.None)]
+    [InlineData(CommitFault.RolledBack)]
+    [InlineData(CommitFault.AcknowledgementLost)]
+    public async Task Webhook_OlderEventArrivingLateDoesNotOverwriteNewerState(CommitFault fault)
     {
         var enterprise = await SeedEnterpriseAsync();
         var newer = SubscriptionEvent("evt_saas_newer", "customer.subscription.updated", 1_800_000_200, "past_due");
         var older = SubscriptionEvent("evt_saas_older", "customer.subscription.updated", 1_800_000_100, "active");
         StripeSays("past_due");
 
-        _db.Commits.IsOn = replayed;
+        _db.Commits.Fault = fault;
         await Service().HandleWebhookAsync(newer, Sign(newer), CancellationToken.None);
         await Service().HandleWebhookAsync(older, Sign(older), CancellationToken.None);
 
         Assert.Equal("past_due", (await ReloadAsync(enterprise.Id)).SaasSubscriptionStatus);
-        Assert.Equal(replayed, _db.Commits.Failed > 0);
+        Assert.Equal(fault != CommitFault.None, _db.Commits.Failed > 0);
     }
 
     [Fact]
@@ -232,18 +234,19 @@ public sealed class SaasBillingServiceTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Webhook_SubscriptionDeletedMarksEnterpriseCanceled(bool replayed)
+    [InlineData(CommitFault.None)]
+    [InlineData(CommitFault.RolledBack)]
+    [InlineData(CommitFault.AcknowledgementLost)]
+    public async Task Webhook_SubscriptionDeletedMarksEnterpriseCanceled(CommitFault fault)
     {
         var enterprise = await SeedEnterpriseAsync("active");
         var payload = SubscriptionEvent("evt_saas_deleted", "customer.subscription.deleted", 1_800_000_000, "active");
 
-        _db.Commits.IsOn = replayed;
+        _db.Commits.Fault = fault;
         await Service().HandleWebhookAsync(payload, Sign(payload), CancellationToken.None);
 
         Assert.Equal("canceled", (await ReloadAsync(enterprise.Id)).SaasSubscriptionStatus);
-        Assert.Equal(replayed, _db.Commits.Failed > 0);
+        Assert.Equal(fault != CommitFault.None, _db.Commits.Failed > 0);
     }
 
     [Fact]
@@ -510,9 +513,10 @@ public sealed class SaasBillingServiceTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Webhook_CompletedSubscriptionCheckout_LinksTheEnterpriseNamedInClientReference(bool replayed)
+    [InlineData(CommitFault.None)]
+    [InlineData(CommitFault.RolledBack)]
+    [InlineData(CommitFault.AcknowledgementLost)]
+    public async Task Webhook_CompletedSubscriptionCheckout_LinksTheEnterpriseNamedInClientReference(CommitFault fault)
     {
         var enterprise = new Enterprise { Id = Guid.NewGuid(), Name = "Tenant", Email = "t@example.com", IsActive = true };
         await _db.SeedAsync(enterprise);
@@ -522,12 +526,12 @@ public sealed class SaasBillingServiceTests : IDisposable
              "client_reference_id":"ENTERPRISE"}}}
             """.Replace("ENTERPRISE", enterprise.Id.ToString());
 
-        _db.Commits.IsOn = replayed;
+        _db.Commits.Fault = fault;
         await Service().HandleWebhookAsync(payload, Sign(payload), CancellationToken.None);
 
         var saved = await ReloadAsync(enterprise.Id);
         Assert.Equal(("cus_linked", "sub_linked"), (saved.SaasStripeCustomerId, saved.SaasStripeSubscriptionId));
-        Assert.Equal(replayed, _db.Commits.Failed > 0);
+        Assert.Equal(fault != CommitFault.None, _db.Commits.Failed > 0);
     }
 
     private static string ExpiredCheckoutEvent(string eventId, Guid enterpriseId) => """

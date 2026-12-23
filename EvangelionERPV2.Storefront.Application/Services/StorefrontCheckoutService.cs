@@ -683,7 +683,7 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
 
         private async Task ProcessStripeWebhookAsync(StripeCheckoutWebhookSnapshot webhook, CancellationToken cancellationToken)
         {
-            var settle = await _context.InTransactionAsync<Guid?>(async (transaction, token) =>
+            var settle = await _context.InTransactionAsync<Guid?>(async (commit, token) =>
             {
                 var recorded = await AddOnceAsync(_context.StorefrontStripeWebhookEvents, new StorefrontStripeWebhookEvent
                 {
@@ -697,8 +697,7 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                     ? await ApplyRefundWebhookAsync(refund, token)
                     : await ApplyCheckoutSessionWebhookAsync(webhook, token);
                 await _context.SaveChangesAsync(token);
-                await transaction.CommitAsync(token);
-                return checkoutId;
+                return await commit(checkoutId);
             }, cancellationToken);
 
             if (settle is not { } checkoutId) return;

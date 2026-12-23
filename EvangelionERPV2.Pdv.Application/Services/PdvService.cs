@@ -517,6 +517,7 @@ namespace EvangelionERPV2.PdvModule.Application.Services
             var acquired = false;
             var sale = await _saleRepository.ExecuteInTransactionAsync(async () =>
             {
+                acquired = false;
                 await _saleRepository.LockForUpdateAsync(saleId);
                 var current = await _appDbContext.PdvSale.FirstAsync(item => item.Id == saleId);
 

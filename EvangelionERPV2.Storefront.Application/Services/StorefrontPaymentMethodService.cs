@@ -71,15 +71,14 @@ public sealed class StorefrontPaymentMethodService(
             Consent = true,
             CreatedAt = DateTime.UtcNow
         };
-        var stored = await context.InTransactionAsync<(bool Done, StorefrontPaymentSetupDTO? Setup)>(async (transaction, token) =>
+        var stored = await context.InTransactionAsync<(bool Done, StorefrontPaymentSetupDTO? Setup)>(async (commit, token) =>
         {
             if (await IsDeletingAsync(request.ShopperId, token)) return (true, null);
             context.StorefrontPaymentSetup.Add(pending);
             try
             {
                 await context.SaveChangesAsync(token);
-                await transaction.CommitAsync(token);
-                return (true, new StorefrontPaymentSetupDTO(created.Id, created.ClientSecret, PublishableKey!));
+                return await commit((true, new StorefrontPaymentSetupDTO(created.Id, created.ClientSecret, PublishableKey!)));
             }
             catch (DbUpdateException)
             {
@@ -125,7 +124,7 @@ public sealed class StorefrontPaymentMethodService(
         if (!string.Equals(card.Type, "card", StringComparison.Ordinal) || card.CustomerId != profile.StripeCustomerId) return null;
         await stripe.SetAllowRedisplayAsync(card.Id, cancellationToken);
 
-        var saved = await context.InTransactionAsync<(bool Done, StorefrontPaymentMethodDTO? Method)>(async (transaction, token) =>
+        var saved = await context.InTransactionAsync<(bool Done, StorefrontPaymentMethodDTO? Method)>(async (commit, token) =>
         {
             if (await IsDeletingAsync(request.ShopperId, token)) return (true, null);
             var setup = await context.StorefrontPaymentSetup.SingleOrDefaultAsync(item => item.Id == pending.Id, token);
@@ -153,8 +152,7 @@ public sealed class StorefrontPaymentMethodService(
                 try
                 {
                     await context.SaveChangesAsync(token);
-                    await transaction.CommitAsync(token);
-                    return (true, ToDto(method));
+                    return await commit((true, ToDto(method)));
                 }
                 catch (DbUpdateException)
                 {
@@ -181,7 +179,7 @@ public sealed class StorefrontPaymentMethodService(
     public async Task<bool> SetDefaultAsync(Guid shopperId, Guid id, CancellationToken cancellationToken)
     {
         if (!Enabled) return false;
-        return await context.InTransactionAsync(async (transaction, token) =>
+        return await context.InTransactionAsync<bool>(async (commit, token) =>
         {
             var selected = await context.StorefrontSavedPaymentMethods.SingleOrDefaultAsync(
                 method => method.Id == id && method.ShopperId == shopperId, token);
@@ -195,8 +193,7 @@ public sealed class StorefrontPaymentMethodService(
             await context.SaveChangesAsync(token);
             selected.IsDefault = true;
             await context.SaveChangesAsync(token);
-            await transaction.CommitAsync(token);
-            return true;
+            return await commit(true);
         }, cancellationToken);
     }
 
@@ -208,7 +205,7 @@ public sealed class StorefrontPaymentMethodService(
         if (method is null) return true;
 
         await stripe.DetachPaymentMethodAsync(method.StripePaymentMethodId, cancellationToken);
-        return await context.InTransactionAsync(async (transaction, token) =>
+        return await context.InTransactionAsync<bool>(async (commit, token) =>
         {
             var removed = await context.StorefrontSavedPaymentMethods.SingleOrDefaultAsync(
                 item => item.Id == id && item.ShopperId == shopperId, token);
@@ -225,14 +222,13 @@ public sealed class StorefrontPaymentMethodService(
             }
             context.StorefrontSavedPaymentMethods.Remove(removed);
             await context.SaveChangesAsync(token);
-            await transaction.CommitAsync(token);
-            return true;
+            return await commit(true);
         }, cancellationToken);
     }
 
     public async Task RemoveAllAsync(Guid shopperId, CancellationToken cancellationToken)
     {
-        var profile = await context.InTransactionAsync(async (gate, token) =>
+        var profile = await context.InTransactionAsync<StorefrontPaymentProfile?>(async (commit, token) =>
         {
             var marked = await context.StorefrontPaymentProfile.SingleOrDefaultAsync(item => item.ShopperId == shopperId, token);
             if (marked is null) return null;
@@ -241,8 +237,7 @@ public sealed class StorefrontPaymentMethodService(
                 marked.IsDeleting = true;
                 await context.SaveChangesAsync(token);
             }
-            await gate.CommitAsync(token);
-            return marked;
+            return await commit(marked);
         }, cancellationToken, System.Data.IsolationLevel.Serializable);
         if (profile is null) return;
 
@@ -270,10 +265,14 @@ public sealed class StorefrontPaymentMethodService(
             await stripe.DetachPaymentMethodAsync(method.StripePaymentMethodId, cancellationToken);
         await stripe.DeleteCustomerAsync(profile.StripeCustomerId, cancellationToken);
 
-        context.StorefrontSavedPaymentMethods.RemoveRange(methods);
-        context.StorefrontPaymentSetup.RemoveRange(setups);
-        context.StorefrontPaymentProfile.Remove(profile);
-        await context.SaveChangesAsync(cancellationToken);
+        await context.InTransactionAsync(async (commit, token) =>
+        {
+            context.StorefrontSavedPaymentMethods.RemoveRange(methods);
+            context.StorefrontPaymentSetup.RemoveRange(setups);
+            context.StorefrontPaymentProfile.Remove(profile);
+            await context.SaveChangesAsync(token);
+            await commit();
+        }, cancellationToken);
     }
 
     private async Task<string> GetOrCreateCustomerAsync(Guid shopperId, CancellationToken cancellationToken)
