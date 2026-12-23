@@ -9,12 +9,16 @@ namespace EvangelionERPV2.Shared.Utils
 
         /// <summary>
         /// How far a line was charged below the catalog. Each line rounds to the cent first, as the till
-        /// rounds it. On a weighed line a gap of up to <see cref="WeighedRoundingAllowance"/> counts as none.
+        /// rounds it. On a weighed line whose catalog total is not a whole number of cents, so it really was
+        /// rounded, a gap of up to <see cref="WeighedRoundingAllowance"/> counts as none.
         /// </summary>
         public static decimal Shortfall(decimal catalogPrice, decimal chargedPrice, decimal quantity, bool isWeighed = false)
         {
-            var gap = Math.Max(0m, RoundMoney(catalogPrice * quantity) - RoundMoney(chargedPrice * quantity));
-            return isWeighed && gap <= WeighedRoundingAllowance ? 0m : gap;
+            var catalogTotal = catalogPrice * quantity;
+            var gap = Math.Max(0m, RoundMoney(catalogTotal) - RoundMoney(chargedPrice * quantity));
+            var wasRounded = RoundMoney(catalogTotal) != catalogTotal;
+
+            return isWeighed && wasRounded && gap <= WeighedRoundingAllowance ? 0m : gap;
         }
 
         /// <summary>A product sold by weight: its unit of measure is <see cref="EnumUnitOfMeasure.Kg"/>.</summary>

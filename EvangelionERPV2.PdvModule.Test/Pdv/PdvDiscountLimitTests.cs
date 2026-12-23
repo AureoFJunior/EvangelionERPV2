@@ -383,15 +383,18 @@ namespace EvangelionERPV2.PdvModule.Test
         }
 
         [Theory]
-        [InlineData(nameof(EnumUnitOfMeasure.Kg), 0.01, true)]
-        [InlineData(nameof(EnumUnitOfMeasure.Kg), 0.02, false)]
-        [InlineData(nameof(EnumUnitOfMeasure.Unit), 0.01, false)]
-        public async Task OnlyAWeighedLine_MayCarryACentOfRounding(string unitOfMeasure, double gap, bool isAccepted)
+        [InlineData(nameof(EnumUnitOfMeasure.Kg), 1.263, 35.16, true)]
+        [InlineData(nameof(EnumUnitOfMeasure.Kg), 1.263, 35.15, false)]
+        [InlineData(nameof(EnumUnitOfMeasure.Unit), 1.263, 35.16, false)]
+        [InlineData(nameof(EnumUnitOfMeasure.Kg), 1, 27.84, false)]
+        [InlineData(nameof(EnumUnitOfMeasure.Kg), 1.2, 33.41, false)]
+        public async Task OnlyAWeighedLineThatWasRounded_MayCarryACentOfRounding(
+            string unitOfMeasure, double weight, double chargedTotal, bool isAccepted)
         {
             await SeedAsync(0);
-            var charged = 10m - (decimal)gap;
+            var (quantity, charged) = ((decimal)weight, (decimal)chargedTotal);
             var sale = Sale(charged, 0m);
-            sale.Items = [new PdvSaleItemRequestDTO { ProductId = await AddProductAsync(10m, unitOfMeasure: unitOfMeasure), Quantity = 1m, Value = charged }];
+            sale.Items = [new PdvSaleItemRequestDTO { ProductId = await AddProductAsync(27.85m, unitOfMeasure: unitOfMeasure), Quantity = quantity, Value = charged / quantity }];
 
             Assert.Equal(isAccepted ? null : PdvSaleSyncResultDTO.DiscountApprovalRequired, (await SyncAsync(sale)).RejectCode);
         }

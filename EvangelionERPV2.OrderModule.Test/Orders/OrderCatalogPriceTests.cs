@@ -103,12 +103,16 @@ namespace EvangelionERPV2.OrderModule.Test
         }
 
         [Theory]
-        [InlineData(nameof(EnumUnitOfMeasure.Kg), 0.01, false)]
-        [InlineData(nameof(EnumUnitOfMeasure.Kg), 0.02, true)]
-        [InlineData(nameof(EnumUnitOfMeasure.Unit), 0.01, true)]
-        public async Task OnlyAWeighedLine_MayCarryACentOfRounding(string unitOfMeasure, double gap, bool needsApproval)
+        [InlineData(nameof(EnumUnitOfMeasure.Kg), 1.263, 35.16, false)]
+        [InlineData(nameof(EnumUnitOfMeasure.Kg), 1.263, 35.15, true)]
+        [InlineData(nameof(EnumUnitOfMeasure.Unit), 1.263, 35.16, true)]
+        [InlineData(nameof(EnumUnitOfMeasure.Kg), 1, 27.84, true)]
+        [InlineData(nameof(EnumUnitOfMeasure.Kg), 1.2, 33.41, true)]
+        public async Task OnlyAWeighedLineThatWasRounded_MayCarryACentOfRounding(
+            string unitOfMeasure, double weight, double chargedTotal, bool needsApproval)
         {
-            var order = Order((AddProduct(10m, unitOfMeasure), 1m, 10m - (decimal)gap));
+            var quantity = (decimal)weight;
+            var order = Order((AddProduct(27.85m, unitOfMeasure), quantity, (decimal)chargedTotal / quantity));
 
             if (needsApproval)
                 await Assert.ThrowsAsync<PriceBelowCatalogException>(() => _service.CreateAsync(order));
