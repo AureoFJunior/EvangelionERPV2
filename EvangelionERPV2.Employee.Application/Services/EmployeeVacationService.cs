@@ -54,9 +54,7 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
 
                 await _accrualRepository.ExecuteInTransactionAsync(async () =>
                 {
-                    await _employeeRepository.LockForUpdateAsync(employeeId);
-
-                    await _accrualRepository.LockAccrualsAsync(employeeId);
+                    await _accrualRepository.LockAccrualsAsync(_employeeRepository, employeeId);
 
                     var existing = (await _accrualRepository.GetAllAsync(
                             x => x.IsActive == true && x.EmployeeId == employeeId && x.EnterpriseId == enterpriseId))

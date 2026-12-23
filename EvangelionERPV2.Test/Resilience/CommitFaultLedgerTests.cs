@@ -261,6 +261,48 @@ namespace EvangelionERPV2.Test.Resilience
         }
 
         [Fact]
+        public async Task DirectAbsencesOfAnEmployeeWithoutAccruals_LetOnlyOneThrough()
+        {
+            await SeedAsync();
+            await _context.EmployeeVacationAccrual.ExecuteDeleteAsync();
+
+            var attempts = Enumerable.Range(0, 6).Select(_ => Task.Run(async () =>
+            {
+                try
+                {
+                    await Absences(_database.CreateContext()).CreateAsync(NewVacation(40, 14));
+                    return true;
+                }
+                catch (InsertDatabaseException refused) when (refused.InnerException == null)
+                {
+                    return false;
+                }
+            })).ToList();
+
+            Assert.Single(await Task.WhenAll(attempts), booked => booked);
+            Assert.Single(await _context.EmployeeAbsence.AsNoTracking().ToListAsync());
+        }
+
+        [Fact]
+        public async Task ADirectVacationAbsence_WaitsForTheEmployeeLock()
+        {
+            await SeedAsync();
+            await _context.EmployeeVacationAccrual.ExecuteDeleteAsync();
+            var rival = new Repository<Employee>(_database.CreateContext());
+            Task<EmployeeAbsence>? booking = null;
+
+            await rival.ExecuteInTransactionAsync(async () =>
+            {
+                await rival.LockForUpdateAsync(_employeeId);
+                booking = Task.Run(() => Absences(_database.CreateContext()).CreateAsync(NewVacation(40, 14)));
+                Assert.NotSame(booking, await Task.WhenAny(booking, Task.Delay(1500)));
+            });
+
+            await booking!;
+            Assert.Single(await _context.EmployeeAbsence.AsNoTracking().ToListAsync());
+        }
+
+        [Fact]
         public async Task AFaltaDuringAVacation_IsStillRecorded()
         {
             await SeedAsync();
@@ -539,7 +581,8 @@ namespace EvangelionERPV2.Test.Resilience
             new Repository<Employee>(context ?? _context), new Repository<PayableBill>(context ?? _context));
 
         private EmployeeAbsenceService Absences(AppDbContext? context = null) => new(
-            new Repository<EmployeeAbsence>(context ?? _context), new Repository<EmployeeVacationAccrual>(context ?? _context));
+            new Repository<EmployeeAbsence>(context ?? _context), new Repository<EmployeeVacationAccrual>(context ?? _context),
+            new Repository<Employee>(context ?? _context));
 
         private EmployeeVacationLapseService Lapses() => new(Repository<EmployeeVacationAccrual>(), Options.Create(new EmployeeVacationSettings()));
 

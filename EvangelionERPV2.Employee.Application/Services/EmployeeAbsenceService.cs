@@ -11,13 +11,16 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
     {
         private readonly IRepository<EmployeeAbsence> _absenceRepository;
         private readonly IRepository<EmployeeVacationAccrual> _accrualRepository;
+        private readonly IRepository<Employee> _employeeRepository;
 
         public EmployeeAbsenceService(
             IRepository<EmployeeAbsence> absenceRepository,
-            IRepository<EmployeeVacationAccrual> accrualRepository)
+            IRepository<EmployeeVacationAccrual> accrualRepository,
+            IRepository<Employee> employeeRepository)
         {
             _absenceRepository = absenceRepository;
             _accrualRepository = accrualRepository;
+            _employeeRepository = employeeRepository;
         }
 
         public async Task<EmployeeAbsence> CreateAsync(EmployeeAbsence absence, string? plainCid = null)
@@ -74,7 +77,7 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
                     if (IsVacation(absence))
                         await ReserveVacationAsync(absence);
                     else if (IsVacation(existentAbsence))
-                        await _accrualRepository.LockAccrualsAsync(existentAbsence.EmployeeId);
+                        await _accrualRepository.LockAccrualsAsync(_employeeRepository, existentAbsence.EmployeeId);
 
                     absence.Cid = string.IsNullOrWhiteSpace(plainCid)
                         ? (absence.Type == (int)EnumEmployeeAbsenceType.Atestado ? existentAbsence.Cid : null)
@@ -115,7 +118,7 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
                         throw new NotFoundDatabaseException($"{nameof(EmployeeAbsence)} was not found in database.");
 
                     if (IsVacation(absence))
-                        await _accrualRepository.LockAccrualsAsync(absence.EmployeeId);
+                        await _accrualRepository.LockAccrualsAsync(_employeeRepository, absence.EmployeeId);
 
                     absence.IsActive = false;
                     absence.UpdatedAt = DateTime.UtcNow;
@@ -146,7 +149,7 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
         /// </summary>
         private async Task ReserveVacationAsync(EmployeeAbsence absence)
         {
-            await _accrualRepository.LockAccrualsAsync(absence.EmployeeId);
+            await _accrualRepository.LockAccrualsAsync(_employeeRepository, absence.EmployeeId);
 
             var overlapping = await _absenceRepository.GetAllAsync(
                 x => x.IsActive == true

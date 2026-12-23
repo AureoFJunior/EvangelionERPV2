@@ -191,7 +191,7 @@ namespace EvangelionERPV2.EmployeeModule.Test
             repository.Setup(x => x.CommitAsync(It.IsAny<CancellationToken>()))
                 .Returns(Task.CompletedTask);
 
-            return (new EmployeeAbsenceService(repository.Object, Mock.Of<IRepository<EmployeeVacationAccrual>>()), store);
+            return (new EmployeeAbsenceService(repository.Object, Mock.Of<IRepository<EmployeeVacationAccrual>>(), Mock.Of<IRepository<Employee>>()), store);
         }
 
         private static FieldInfo? EncryptionKeyField()
