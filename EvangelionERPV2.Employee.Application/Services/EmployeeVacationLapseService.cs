@@ -50,13 +50,27 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
 
                 try
                 {
-                    var outstanding = accrual.RemainingDays;
+                    var outstanding = 0;
 
-                    accrual.Status = (int)EnumVacationAccrualStatus.Lapsed;
-                    accrual.UpdatedAt = DateTime.UtcNow;
+                    await _accrualRepository.ExecuteInTransactionAsync(async () =>
+                    {
+                        await _accrualRepository.LockForUpdateAsync(accrual.Id, cancellationToken);
 
-                    _accrualRepository.Update(accrual);
-                    await _accrualRepository.CommitAsync(cancellationToken);
+                        var current = await _accrualRepository.GetByIdAsync(accrual.Id);
+                        outstanding = IsLapsing(current, today) ? current.RemainingDays : 0;
+                        if (outstanding == 0)
+                            return;
+
+                        current.Status = (int)EnumVacationAccrualStatus.Lapsed;
+                        current.UpdatedAt = DateTime.UtcNow;
+
+                        _accrualRepository.Update(current);
+                        await _accrualRepository.CommitAsync(cancellationToken);
+                    }, cancellationToken);
+
+                    if (outstanding == 0)
+                        continue;
+
                     lapsed++;
 
                     Log.Logger.Warning(
@@ -78,6 +92,14 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
 
             return lapsed;
         }
+
+        private static bool IsLapsing(EmployeeVacationAccrual? accrual, DateTime today) =>
+            accrual != null
+            && accrual.IsActive != false
+            && accrual.ConcessionDeadline < today
+            && accrual.Status != (int)EnumVacationAccrualStatus.Lapsed
+            && accrual.Status != (int)EnumVacationAccrualStatus.Closed
+            && accrual.RemainingDays > 0;
 
         /// <summary>
         /// Accruals whose concessivo deadline falls inside the warning horizon and that still have

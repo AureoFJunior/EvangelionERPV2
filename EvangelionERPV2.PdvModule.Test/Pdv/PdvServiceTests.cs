@@ -1,3 +1,4 @@
+using EvangelionERPV2.TestSupport;
 using EvangelionERPV2.OrderModule.Application.Interface;
 using EvangelionERPV2.PdvModule.Application.Services;
 using EvangelionERPV2.ProductModule.Application.Interface;
@@ -506,8 +507,11 @@ namespace EvangelionERPV2.PdvModule.Test
             }, _enterpriseId, _userId));
         }
 
-        [Fact]
-        public async Task ASangriaResentTwice_OnlyLeavesTheDrawerOnce()
+        [Theory]
+        [InlineData(CommitFault.None)]
+        [InlineData(CommitFault.RolledBack)]
+        [InlineData(CommitFault.AcknowledgementLost)]
+        public async Task ASangriaResentTwice_OnlyLeavesTheDrawerOnce(CommitFault fault)
         {
             var context = _database.CreateContext();
             var service = CreateService(context);
@@ -525,8 +529,11 @@ namespace EvangelionERPV2.PdvModule.Test
                 OccurredAt = DateTime.UtcNow
             };
 
+            _database.Commits.Fault = fault;
             await service.RegisterMovementAsync(movement, _enterpriseId, _userId);
+            _database.Commits.Fault = CommitFault.None;
             await service.RegisterMovementAsync(movement, _enterpriseId, _userId);
+            Assert.Equal(fault != CommitFault.None, _database.Commits.Failed > 0);
 
             var summary = await service.GetSessionSummaryAsync(sessionId, _enterpriseId, includeExpectedCash: true);
             Assert.Equal(50m, summary.ExpectedCash);

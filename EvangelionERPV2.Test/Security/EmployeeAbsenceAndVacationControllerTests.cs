@@ -269,7 +269,7 @@ namespace EvangelionERPV2.Test.Security
             });
 
             Assert.IsType<NoContentResult>(result);
-            _service.Verify(s => s.Update(It.IsAny<EmployeeAbsence>(), It.IsAny<string?>()), Times.Never);
+            _service.Verify(s => s.UpdateAsync(It.IsAny<EmployeeAbsence>(), It.IsAny<string?>()), Times.Never);
         }
 
         /// <summary>A null <c>IsJustified</c> keeps what was decided before, rather than resetting it.</summary>
@@ -279,8 +279,8 @@ namespace EvangelionERPV2.Test.Security
             var absence = NewAbsence();
             absence.IsJustified = true;
             _repository.Setup(r => r.GetByIdAsync(absence.Id)).ReturnsAsync(absence);
-            _service.Setup(s => s.Update(It.IsAny<EmployeeAbsence>(), It.IsAny<string?>()))
-                .Returns<EmployeeAbsence, string?>((a, _) => a);
+            _service.Setup(s => s.UpdateAsync(It.IsAny<EmployeeAbsence>(), It.IsAny<string?>()))
+                .ReturnsAsync((EmployeeAbsence a, string? _) => a);
 
             Assert.IsType<OkObjectResult>(await Controller().UpdateEmployeeAbsence(new UpdateEmployeeAbsenceRequestDTO
             {
@@ -302,7 +302,23 @@ namespace EvangelionERPV2.Test.Security
             _repository.Setup(r => r.GetByIdAsync(foreign.Id)).ReturnsAsync(foreign);
 
             Assert.IsType<NoContentResult>(await Controller().DeleteEmployeeAbsence(foreign.Id));
-            _service.Verify(s => s.Delete(It.IsAny<Guid>()), Times.Never);
+            _service.Verify(s => s.DeleteAsync(It.IsAny<Guid>()), Times.Never);
+        }
+
+        [Fact]
+        public async Task UpdateEmployeeAbsence_RefusedByTheService_AnswersBadRequestWithTheReason()
+        {
+            var absence = NewAbsence();
+            _repository.Setup(r => r.GetByIdAsync(absence.Id)).ReturnsAsync(absence);
+            _service.Setup(s => s.UpdateAsync(It.IsAny<EmployeeAbsence>(), It.IsAny<string?>()))
+                .ThrowsAsync(new InsertDatabaseException("overlaps"));
+
+            var refused = Assert.IsType<BadRequestObjectResult>(await Controller().UpdateEmployeeAbsence(new UpdateEmployeeAbsenceRequestDTO
+            {
+                Id = absence.Id, Type = absence.Type, StartDate = absence.StartDate, EndDate = absence.EndDate
+            }));
+
+            Assert.Contains("overlaps", refused.Value?.ToString());
         }
 
         [Fact]
@@ -310,7 +326,7 @@ namespace EvangelionERPV2.Test.Security
         {
             var absence = NewAbsence();
             _repository.Setup(r => r.GetByIdAsync(absence.Id)).ReturnsAsync(absence);
-            _service.Setup(s => s.Delete(absence.Id)).Returns(absence);
+            _service.Setup(s => s.DeleteAsync(absence.Id)).ReturnsAsync(absence);
 
             Assert.IsType<OkObjectResult>(await Controller().DeleteEmployeeAbsence(absence.Id));
         }

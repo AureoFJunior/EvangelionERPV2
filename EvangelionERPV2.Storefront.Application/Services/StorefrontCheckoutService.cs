@@ -523,10 +523,11 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
                 var attempts = await _context.StorefrontCheckout.AsNoTracking().Where(c => c.Id == id)
                     .Select(c => c.SettleAttempts).FirstAsync(CancellationToken.None);
                 var now = Now;
-                var counted = await _context.StorefrontCheckout.Where(c => c.Id == id && c.SettleAttempts == attempts)
-                    .ExecuteUpdateAsync(set => set
-                        .SetProperty(c => c.SettleAttempts, attempts + 1)
-                        .SetProperty(c => c.UpdatedAt, now), CancellationToken.None);
+                var counted = await _context.InTransactionAsync<int>(async (commit, token) => await commit(
+                    await _context.StorefrontCheckout.Where(c => c.Id == id && c.SettleAttempts == attempts)
+                        .ExecuteUpdateAsync(set => set
+                            .SetProperty(c => c.SettleAttempts, attempts + 1)
+                            .SetProperty(c => c.UpdatedAt, now), token)), CancellationToken.None);
                 if (counted == 1)
                     return attempts + 1 == MaxSettleAttempts;
             }
@@ -1197,26 +1198,32 @@ namespace EvangelionERPV2.StorefrontModule.Application.Services
 
             // The guard is in the UPDATE itself: two clicks at once record one withdrawal and one notification.
             var now = Now;
-            var claimed = await _context.Order
-                .Where(o => o.Id == order.Id && o.WithdrawalRequestedAt == null)
-                .ExecuteUpdateAsync(set => set.SetProperty(o => o.WithdrawalRequestedAt, now).SetProperty(o => o.UpdatedAt, now));
+            var claimed = await _context.InTransactionAsync<int>(async (commit, token) =>
+            {
+                var rows = await _context.Order
+                    .Where(o => o.Id == order.Id && o.WithdrawalRequestedAt == null)
+                    .ExecuteUpdateAsync(set => set.SetProperty(o => o.WithdrawalRequestedAt, now).SetProperty(o => o.UpdatedAt, now), token);
+                if (rows == 0)
+                    return 0;
+
+                _context.Notification.Add(new Notification
+                {
+                    Id = Guid.NewGuid(),
+                    EnterpriseId = order.EnterpriseId!.Value,
+                    Title = $"Desistência do pedido {OrderNumber(order.Id)} (Limen)",
+                    Body = $"O cliente pediu a desistência da compra (CDC art. 49), protocolo {WithdrawalProtocol(order.Id)}. " +
+                           "Envie as instruções de devolução e estorne o pedido quando o produto voltar.",
+                    Severity = EnumNotificationSeverity.Warning,
+                    CreatedByUserId = actorUserId,
+                    CreatedAt = now,
+                    IsActive = true
+                });
+                await _context.SaveChangesAsync(token);
+                return await commit(rows);
+            }, CancellationToken.None);
             order.WithdrawalRequestedAt ??= now;
             if (claimed == 0)
                 return await OrderViewAsync(checkout, await _context.Order.AsNoTracking().Include(o => o.Enterprise).FirstAsync(o => o.Id == order.Id));
-
-            _context.Notification.Add(new Notification
-            {
-                Id = Guid.NewGuid(),
-                EnterpriseId = order.EnterpriseId!.Value,
-                Title = $"Desistência do pedido {OrderNumber(order.Id)} (Limen)",
-                Body = $"O cliente pediu a desistência da compra (CDC art. 49), protocolo {WithdrawalProtocol(order.Id)}. " +
-                       "Envie as instruções de devolução e estorne o pedido quando o produto voltar.",
-                Severity = EnumNotificationSeverity.Warning,
-                CreatedByUserId = actorUserId,
-                CreatedAt = Now,
-                IsActive = true
-            });
-            await _context.SaveChangesAsync();
 
             return await OrderViewAsync(checkout, order);
         }

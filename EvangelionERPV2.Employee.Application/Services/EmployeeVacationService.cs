@@ -56,10 +56,12 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
                 {
                     await _employeeRepository.LockForUpdateAsync(employeeId);
 
-                    foreach (var row in await AccrualsAsync(employeeId, enterpriseId))
-                        await _accrualRepository.LockForUpdateAsync(row.Id);
+                    await _accrualRepository.LockAccrualsAsync(employeeId);
 
-                    var existing = await AccrualsAsync(employeeId, enterpriseId);
+                    var existing = (await _accrualRepository.GetAllAsync(
+                            x => x.IsActive == true && x.EmployeeId == employeeId && x.EnterpriseId == enterpriseId))
+                        .OrderBy(x => x.AcquisitionStart)
+                        .ToList();
 
                     var absences = (await _absenceRepository.GetAllAsync(
                             x => x.IsActive == true && x.EmployeeId == employeeId))
@@ -250,12 +252,6 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
                 throw new InsertDatabaseException("Unexpected error while recording an abono pecuniário.", ex);
             }
         }
-
-        private async Task<List<EmployeeVacationAccrual>> AccrualsAsync(Guid employeeId, Guid enterpriseId) =>
-            (await _accrualRepository.GetAllAsync(
-                x => x.IsActive == true && x.EmployeeId == employeeId && x.EnterpriseId == enterpriseId))
-            .OrderBy(x => x.AcquisitionStart)
-            .ToList();
 
         /// <summary>
         /// Reads the accrual. Callers that change it lock the row first, so bookings, sales and ledger

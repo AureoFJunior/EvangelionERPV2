@@ -764,6 +764,28 @@ namespace EvangelionERPV2.Shared.Context
                 || EF.Property<Guid?>(entity, tenantProperty) == AmbientEnterpriseId);
         }
 
+        /// <summary>
+        /// Money, stock and days. A save of any of these outside a <see cref="TransactionUnit"/> becomes
+        /// one, so a lost commit acknowledgement is recognised instead of replayed.
+        /// </summary>
+        public static readonly IReadOnlySet<Type> LedgerEntities = new HashSet<Type>
+        {
+            typeof(Enterprise), typeof(Product), typeof(ProductPriceHistory), typeof(StockMovement),
+            typeof(Order), typeof(OrderedProduct), typeof(Quote), typeof(QuoteItem),
+            typeof(Bill), typeof(DunningLog), typeof(PayableBill), typeof(PayableBillProduct), typeof(PayrollBillDetail),
+            typeof(BankStatementImport), typeof(BankStatementLine), typeof(NFeDocument),
+            typeof(CashSession), typeof(CashMovement), typeof(PdvSale), typeof(PdvSalePayment), typeof(PdvCharge), typeof(PdvOverrideAudit),
+            typeof(StorefrontCheckout), typeof(StorefrontPaymentTransfer), typeof(StorefrontPaymentRefund),
+            typeof(EmployeeAbsence), typeof(EmployeeVacationAccrual)
+        };
+
+        private bool IsLedgerSaveOnItsOwn() =>
+            Database.CurrentTransaction == null
+            && ChangeTracker.Entries().Any(entry =>
+                entry.State is EntityState.Added or EntityState.Modified or EntityState.Deleted
+                && LedgerEntities.Contains(entry.Metadata.ClrType))
+            && Database.CreateExecutionStrategy().RetriesOnFailure;
+
         public override int SaveChanges()
         {
             return SaveChanges(acceptAllChangesOnSuccess: true);
@@ -773,7 +795,14 @@ namespace EvangelionERPV2.Shared.Context
         {
             RestoreOriginalValuesForAudit();
             AppendAuditTrails();
-            return base.SaveChanges(acceptAllChangesOnSuccess);
+
+            if (!IsLedgerSaveOnItsOwn())
+                return base.SaveChanges(acceptAllChangesOnSuccess);
+
+            var rows = this.InTransaction(() => base.SaveChanges(acceptAllChangesOnSuccess: false), keepTracked: true);
+            if (acceptAllChangesOnSuccess)
+                ChangeTracker.AcceptAllChanges();
+            return rows;
         }
 
         public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
@@ -785,7 +814,16 @@ namespace EvangelionERPV2.Shared.Context
         {
             await RestoreOriginalValuesForAuditAsync(cancellationToken);
             AppendAuditTrails();
-            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+
+            if (!IsLedgerSaveOnItsOwn())
+                return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+
+            var rows = await this.InTransactionAsync<int>(
+                async (commit, token) => await commit(await base.SaveChangesAsync(acceptAllChangesOnSuccess: false, token)),
+                cancellationToken, keepTracked: true);
+            if (acceptAllChangesOnSuccess)
+                ChangeTracker.AcceptAllChanges();
+            return rows;
         }
 
         /// <summary>

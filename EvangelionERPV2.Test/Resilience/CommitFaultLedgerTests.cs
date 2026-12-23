@@ -1,5 +1,8 @@
 using Amazon.SecretsManager;
+using EvangelionERPV2.BillsModule.Application.Configs;
 using EvangelionERPV2.BillsModule.Application.Services;
+using EvangelionERPV2.EmailModule.Application.Interface;
+using EvangelionERPV2.EmployeeModule.Application.Configs;
 using EvangelionERPV2.EmployeeModule.Application.Services;
 using EvangelionERPV2.OrderModule.Application.Interface;
 using EvangelionERPV2.OrderModule.Application.Services;
@@ -172,6 +175,157 @@ namespace EvangelionERPV2.Test.Resilience
             Assert.Equal(5, (await _context.EmployeeVacationAccrual.AsNoTracking().SingleAsync(row => row.Id == _accrualId)).SoldDays);
         }
 
+        [Theory]
+        [MemberData(nameof(Faults))]
+        public async Task ADirectVacationAbsence_IsWrittenChangedAndRemovedOnce(CommitFault fault)
+        {
+            await SeedAsync();
+
+            var absence = await UnderAsync(fault, () => Absences().CreateAsync(NewVacation(40, 14)));
+            Assert.Equal(absence.Id, Assert.Single(await _context.EmployeeAbsence.AsNoTracking().ToListAsync()).Id);
+
+            absence.EndDate = absence.StartDate.AddDays(4);
+            await UnderAsync(fault, () => Absences().UpdateAsync(absence));
+            Assert.Equal(absence.EndDate, (await _context.EmployeeAbsence.AsNoTracking().SingleAsync()).EndDate);
+
+            await UnderAsync(fault, () => Absences().DeleteAsync(absence.Id));
+            Assert.False((await _context.EmployeeAbsence.AsNoTracking().SingleAsync()).IsActive);
+        }
+
+        [Fact]
+        public async Task ADirectVacationAbsenceThatLosesTheRace_IsCheckedAgainstTheBooking()
+        {
+            await SeedAsync();
+            _database.Commits.BeforeNextTransaction = () =>
+                Vacations(_database.CreateContext()).ScheduleAsync(_accrualId, _enterpriseId, Today.AddDays(40), 14);
+
+            var error = await Assert.ThrowsAsync<InsertDatabaseException>(() => Absences().CreateAsync(NewVacation(45, 14)));
+
+            Assert.Contains("overlaps", error.Message);
+            await AssertBookedAsync(14);
+        }
+
+        [Fact]
+        public async Task AFaltaDuringAVacation_IsStillRecorded()
+        {
+            await SeedAsync();
+            await Absences().CreateAsync(NewVacation(40, 14));
+            var falta = NewVacation(45, 1);
+            falta.Type = (int)EnumEmployeeAbsenceType.Falta;
+
+            await Absences().CreateAsync(falta);
+
+            Assert.Equal(2, await _context.EmployeeAbsence.CountAsync());
+        }
+
+        [Fact]
+        public async Task BookingsAndDirectAbsencesAtTheSameMoment_LetOnlyOneThrough()
+        {
+            await SeedAsync();
+            var attempts = Enumerable.Range(0, 6).Select(index => Task.Run(async () =>
+            {
+                try
+                {
+                    var context = _database.CreateContext();
+                    if (index % 2 == 0)
+                        await Vacations(context).ScheduleAsync(_accrualId, _enterpriseId, Today.AddDays(40), 14);
+                    else
+                        await Absences(context).CreateAsync(NewVacation(40, 14));
+                    return true;
+                }
+                catch (InsertDatabaseException refused) when (refused.InnerException == null)
+                {
+                    return false;
+                }
+            })).ToList();
+
+            Assert.Single(await Task.WhenAll(attempts), booked => booked);
+            Assert.Single(await _context.EmployeeAbsence.AsNoTracking().ToListAsync());
+        }
+
+        [Fact]
+        public async Task VacationPayAtTheSameMoment_BillsTheStretchOnce()
+        {
+            await SeedAsync();
+            await Vacations().ScheduleAsync(_accrualId, _enterpriseId, Today.AddDays(40), 14);
+
+            await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(
+                () => VacationPay(_database.CreateContext()).GenerateAsync(_enterpriseId, _accrualId))));
+
+            Assert.Single(await _context.PayableBill.AsNoTracking().ToListAsync());
+        }
+
+        [Fact]
+        public async Task VacationPay_IncludesDaysSoldWhileItRan()
+        {
+            await SeedAsync();
+            await Vacations().ScheduleAsync(_accrualId, _enterpriseId, Today.AddDays(40), 14);
+            _database.Commits.BeforeNextTransaction = () => Vacations(_database.CreateContext()).SellDaysAsync(
+                _accrualId, _enterpriseId, 5, requestedOn: Today.AddMonths(-12));
+
+            await VacationPay().GenerateAsync(_enterpriseId, _accrualId);
+
+            Assert.Equal(5, (await _context.PayableBill.AsNoTracking().SingleAsync()).AbonoDaysSettled);
+        }
+
+        [Theory]
+        [MemberData(nameof(Faults))]
+        public async Task ALapsedAccrual_IsMarkedOnce(CommitFault fault)
+        {
+            await SeedAsync();
+            await CloseConcessionAsync();
+
+            Assert.Equal(1, await UnderAsync(fault, () => Lapses().SweepLapsedAsync()));
+            Assert.Equal((int)EnumVacationAccrualStatus.Lapsed, (await _context.EmployeeVacationAccrual.AsNoTracking().SingleAsync()).Status);
+        }
+
+        [Fact]
+        public async Task TheLapseSweep_KeepsAChangeMadeWhileItRan()
+        {
+            await SeedAsync();
+            await CloseConcessionAsync();
+            _database.Commits.BeforeNextTransaction = () => _database.CreateContext().EmployeeVacationAccrual
+                .ExecuteUpdateAsync(set => set.SetProperty(row => row.TakenDays, 30));
+
+            Assert.Equal(0, await Lapses().SweepLapsedAsync());
+
+            var accrual = await _context.EmployeeVacationAccrual.AsNoTracking().SingleAsync();
+            Assert.Equal((30, (int)EnumVacationAccrualStatus.Available), (accrual.TakenDays, accrual.Status));
+        }
+
+        private Task CloseConcessionAsync() => _context.EmployeeVacationAccrual
+            .ExecuteUpdateAsync(set => set.SetProperty(row => row.ConcessionDeadline, Today.AddDays(-1)));
+
+        private EmployeeAbsence NewVacation(int startsIn, int days) => new()
+        {
+            EmployeeId = _employeeId, EnterpriseId = _enterpriseId, Type = (int)EnumEmployeeAbsenceType.Vacation,
+            StartDate = Today.AddDays(startsIn), EndDate = Today.AddDays(startsIn + days - 1), IsActive = true
+        };
+
+        [Theory]
+        [MemberData(nameof(Faults))]
+        public async Task ADunningReminder_IsLoggedAndSentOnce(CommitFault fault)
+        {
+            await SeedAsync();
+            var customerId = Guid.NewGuid();
+            await _database.SeedAsync(
+                new Customer { Id = customerId, Name = "Ana", Email = "ana@example.com", EnterpriseId = _enterpriseId, IsActive = true },
+                new Order
+                {
+                    Id = Guid.NewGuid(), EnterpriseId = _enterpriseId, CustomerId = customerId, TotalValue = 20m,
+                    PaymentScheduledDate = Today, Status = (int)EnumOrderStatus.Pending, IsActive = true
+                });
+            await _context.Enterprise.ExecuteUpdateAsync(set => set.SetProperty(row => row.ShouldSendDunning, true));
+            var email = new Mock<IEmailService<EmailStructure>>();
+            var dunning = new DunningService(Repository<Enterprise>(), Repository<Order>(), Repository<Bill>(), Repository<Customer>(),
+                Repository<DunningLog>(), () => email.Object, Options.Create(new DunningSettings { Enabled = true, OffsetDays = [0] }));
+
+            Assert.Equal(1, await UnderAsync(fault, () => dunning.SweepAsync()));
+
+            Assert.Single(await _context.DunningLog.AsNoTracking().ToListAsync());
+            Assert.Single(email.Invocations);
+        }
+
         private async Task AssertBookedAsync(int days)
         {
             Assert.Equal(days, (await _context.EmployeeVacationAccrual.AsNoTracking().SingleAsync(row => row.Id == _accrualId)).ScheduledDays);
@@ -239,6 +393,7 @@ namespace EvangelionERPV2.Test.Resilience
         public async Task AUnitThatReturnsWithoutCommitting_LeavesNothingBehind()
         {
             await SeedAsync();
+            var markers = await _context.ProcessedMessage.CountAsync();
 
             var result = await _context.InTransactionAsync<int>(async (_, token) =>
             {
@@ -248,7 +403,7 @@ namespace EvangelionERPV2.Test.Resilience
 
             Assert.Equal(7, result);
             await AssertStockAsync(10m, movements: 0);
-            Assert.Empty(await _context.ProcessedMessage.AsNoTracking().ToListAsync());
+            Assert.Equal(markers, await _context.ProcessedMessage.CountAsync());
         }
 
         private async Task<T> UnderAsync<T>(CommitFault fault, Func<Task<T>> unit)
@@ -309,12 +464,17 @@ namespace EvangelionERPV2.Test.Resilience
 
         private Repository<T> Repository<T>() where T : BaseEntity => new(_context);
 
-        private ProductService Products() => new(Repository<Product>(), new ConfigurationBuilder().Build(),
+        private ProductService Products(AppDbContext? context = null) => new(new Repository<Product>(context ?? _context), new ConfigurationBuilder().Build(),
             new AWSKMSKeyProvider(new Mock<IAmazonSecretsManager>().Object, new ConfigurationBuilder().Build()),
-            new Mock<IProductReportGeneratorService>().Object, _context);
+            new Mock<IProductReportGeneratorService>().Object, context ?? _context);
 
-        private PayableBillService PayableBills() => new(Repository<PayableBill>(), Repository<PayableBillProduct>(),
-            Repository<Product>(), Repository<Enterprise>(), Repository<StockMovement>(), Products(), _context);
+        private PayableBillService PayableBills(AppDbContext? context = null)
+        {
+            context ??= _context;
+            return new PayableBillService(new Repository<PayableBill>(context), new Repository<PayableBillProduct>(context),
+                new Repository<Product>(context), new Repository<Enterprise>(context), new Repository<StockMovement>(context),
+                Products(context), context);
+        }
 
         private PayrollService Payroll() => new(Repository<EnterprisePayrollSettings>(), Repository<Employee>(),
             Repository<EmployeeAbsence>(), Repository<PayableBill>(), Repository<PayrollBillDetail>(), PayableBills());
@@ -323,9 +483,19 @@ namespace EvangelionERPV2.Test.Resilience
             new Repository<EmployeeVacationAccrual>(context ?? _context), new Repository<EmployeeAbsence>(context ?? _context),
             new Repository<Employee>(context ?? _context), new Repository<PayableBill>(context ?? _context));
 
-        private VacationPayService VacationPay() => new(Repository<EmployeeVacationAccrual>(), Repository<Employee>(),
-            Repository<EmployeeAbsence>(), Repository<PayableBill>(), PayableBills(),
-            new VacationProvisionDrawdownService(Repository<EmployeeVacationAccrual>(), Repository<PayableBill>(), Repository<PayrollBillDetail>()));
+        private EmployeeAbsenceService Absences(AppDbContext? context = null) => new(
+            new Repository<EmployeeAbsence>(context ?? _context), new Repository<EmployeeVacationAccrual>(context ?? _context));
+
+        private EmployeeVacationLapseService Lapses() => new(Repository<EmployeeVacationAccrual>(), Options.Create(new EmployeeVacationSettings()));
+
+        private VacationPayService VacationPay(AppDbContext? context = null)
+        {
+            context ??= _context;
+            return new VacationPayService(new Repository<EmployeeVacationAccrual>(context), new Repository<Employee>(context),
+                new Repository<EmployeeAbsence>(context), new Repository<PayableBill>(context), PayableBills(context),
+                new VacationProvisionDrawdownService(new Repository<EmployeeVacationAccrual>(context),
+                    new Repository<PayableBill>(context), new Repository<PayrollBillDetail>(context)));
+        }
 
         private OrderService Orders()
         {

@@ -95,14 +95,14 @@ namespace EvangelionERPV2.EmployeeModule.Test
         }
 
         [Fact]
-        public void Update_WithoutACid_ShouldKeepTheStoredOne()
+        public async Task Update_WithoutACid_ShouldKeepTheStoredOne()
         {
             EnsureEncryptionKeyInitialized();
             var stored = BuildAbsence(EnumEmployeeAbsenceType.Atestado);
             stored.Cid = SharedFunctions.Encrypt(PlainCid);
             var (sut, _) = BuildSut([stored]);
 
-            var updated = sut.Update(new EmployeeAbsence
+            var updated = await sut.UpdateAsync(new EmployeeAbsence
             {
                 Id = stored.Id,
                 EmployeeId = stored.EmployeeId,
@@ -119,14 +119,14 @@ namespace EvangelionERPV2.EmployeeModule.Test
         }
 
         [Fact]
-        public void Update_ChangingTheTypeAwayFromAtestado_ShouldDropTheStoredCid()
+        public async Task Update_ChangingTheTypeAwayFromAtestado_ShouldDropTheStoredCid()
         {
             EnsureEncryptionKeyInitialized();
             var stored = BuildAbsence(EnumEmployeeAbsenceType.Atestado);
             stored.Cid = SharedFunctions.Encrypt(PlainCid);
             var (sut, _) = BuildSut([stored]);
 
-            var updated = sut.Update(new EmployeeAbsence
+            var updated = await sut.UpdateAsync(new EmployeeAbsence
             {
                 Id = stored.Id,
                 EmployeeId = stored.EmployeeId,
@@ -142,12 +142,12 @@ namespace EvangelionERPV2.EmployeeModule.Test
         }
 
         [Fact]
-        public void Delete_ShouldSoftDelete()
+        public async Task Delete_ShouldSoftDelete()
         {
             var stored = BuildAbsence(EnumEmployeeAbsenceType.Falta);
             var (sut, _) = BuildSut([stored]);
 
-            var deleted = sut.Delete(stored.Id);
+            var deleted = await sut.DeleteAsync(stored.Id);
 
             Assert.False(deleted.IsActive);
         }
@@ -179,8 +179,11 @@ namespace EvangelionERPV2.EmployeeModule.Test
                     return absence;
                 });
 
-            repository.Setup(x => x.GetById(It.IsAny<Guid>()))
-                .Returns((Guid id) => store.FirstOrDefault(x => x.Id == id)!);
+            repository.Setup(x => x.ExecuteInTransactionAsync(It.IsAny<Func<Task<EmployeeAbsence>>>(), It.IsAny<CancellationToken>()))
+                .Returns((Func<Task<EmployeeAbsence>> unit, CancellationToken _) => unit());
+
+            repository.Setup(x => x.GetByIdAsync(It.IsAny<Guid>()))
+                .ReturnsAsync((Guid id) => store.FirstOrDefault(x => x.Id == id)!);
 
             repository.Setup(x => x.Update(It.IsAny<EmployeeAbsence>()))
                 .Returns((EmployeeAbsence absence) => absence);
@@ -188,7 +191,7 @@ namespace EvangelionERPV2.EmployeeModule.Test
             repository.Setup(x => x.CommitAsync(It.IsAny<CancellationToken>()))
                 .Returns(Task.CompletedTask);
 
-            return (new EmployeeAbsenceService(repository.Object), store);
+            return (new EmployeeAbsenceService(repository.Object, Mock.Of<IRepository<EmployeeVacationAccrual>>()), store);
         }
 
         private static FieldInfo? EncryptionKeyField()

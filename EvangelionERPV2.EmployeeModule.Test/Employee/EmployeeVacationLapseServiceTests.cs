@@ -323,6 +323,14 @@ namespace EvangelionERPV2.EmployeeModule.Test
                     .ReturnsAsync((Expression<Func<EmployeeVacationAccrual, bool>>? predicate) =>
                         predicate == null ? _ledger : _ledger.Where(predicate.Compile()).ToList());
 
+                Repository
+                    .Setup(x => x.GetByIdAsync(It.IsAny<Guid>()))
+                    .ReturnsAsync((Guid id) => _ledger.Single(accrual => accrual.Id == id));
+
+                Repository
+                    .Setup(x => x.ExecuteInTransactionAsync(It.IsAny<Func<Task>>(), It.IsAny<CancellationToken>()))
+                    .Returns((Func<Task> unit, CancellationToken _) => unit());
+
                 EmployeeVacationAccrual? pending = null;
 
                 Repository

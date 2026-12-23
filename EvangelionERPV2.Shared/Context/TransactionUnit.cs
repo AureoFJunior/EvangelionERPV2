@@ -23,11 +23,13 @@ namespace EvangelionERPV2.Shared.Context
         /// <param name="unit">
         /// Ends with <c>return await commit(result)</c>. Returning without calling it rolls back.
         /// </param>
+        /// <param name="keepTracked">A replay keeps the change tracker, because the unit only saves what it holds.</param>
         public static Task<TResult> InTransactionAsync<TResult>(
             this DbContext context,
             Func<Func<TResult, Task<TResult>>, CancellationToken, Task<TResult>> unit,
             CancellationToken cancellationToken,
-            IsolationLevel? isolation = null)
+            IsolationLevel? isolation = null,
+            bool keepTracked = false)
         {
             var strategy = context.Database.CreateExecutionStrategy();
             var marker = strategy.RetriesOnFailure ? Guid.NewGuid() : (Guid?)null;
@@ -38,7 +40,7 @@ namespace EvangelionERPV2.Shared.Context
                 context,
                 async (_, _, token) =>
                 {
-                    if (attempt++ > 0)
+                    if (attempt++ > 0 && !keepTracked)
                         context.ChangeTracker.Clear();
 
                     await using var transaction = isolation is { } level
@@ -72,7 +74,7 @@ namespace EvangelionERPV2.Shared.Context
             }, cancellationToken, isolation);
 
         /// <summary>The synchronous form. The unit is committed when it returns.</summary>
-        public static TResult InTransaction<TResult>(this DbContext context, Func<TResult> unit)
+        public static TResult InTransaction<TResult>(this DbContext context, Func<TResult> unit, bool keepTracked = false)
         {
             var strategy = context.Database.CreateExecutionStrategy();
             var marker = strategy.RetriesOnFailure ? Guid.NewGuid() : (Guid?)null;
@@ -83,7 +85,7 @@ namespace EvangelionERPV2.Shared.Context
                 context,
                 (_, _) =>
                 {
-                    if (attempt++ > 0)
+                    if (attempt++ > 0 && !keepTracked)
                         context.ChangeTracker.Clear();
 
                     using var transaction = context.Database.BeginTransaction();

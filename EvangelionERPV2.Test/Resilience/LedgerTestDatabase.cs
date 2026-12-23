@@ -16,17 +16,18 @@ namespace EvangelionERPV2.Test.Resilience
     /// </summary>
     internal sealed class LedgerTestDatabase : IDisposable
     {
-        private readonly string? _sqlServer = Environment.GetEnvironmentVariable("EVA_TEST_SQLSERVER") is { Length: > 0 } server
-            ? $"{server};Initial Catalog=ledger_test_{Guid.NewGuid():N}"
-            : null;
+        private readonly string? _sqlServer;
         private readonly string _connectionString = $"Data Source=ledger-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
         private readonly SqliteConnection _keepAlive;
         private readonly List<AppDbContext> _contexts = [];
 
         public CommitFaults Commits { get; } = new();
 
-        public LedgerTestDatabase()
+        public LedgerTestDatabase(bool sqliteOnly = false)
         {
+            if (!sqliteOnly && Environment.GetEnvironmentVariable("EVA_TEST_SQLSERVER") is { Length: > 0 } server)
+                _sqlServer = $"{server};Initial Catalog=ledger_test_{Guid.NewGuid():N}";
+
             _keepAlive = new SqliteConnection(_connectionString);
             _keepAlive.Open();
 

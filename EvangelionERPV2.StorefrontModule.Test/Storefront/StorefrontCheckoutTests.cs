@@ -1,3 +1,4 @@
+using EvangelionERPV2.TestSupport;
 using System.Text;
 using EvangelionERPV2.Shared.Entities;
 using EvangelionERPV2.Shared.Enums;
@@ -738,15 +739,20 @@ namespace EvangelionERPV2.StorefrontModule.Test
 
         #region R9 withdrawal
 
-        [Fact]
-        public async Task Withdrawal_IsRecordedWithAProtocol_AndTheStoreIsNotified()
+        [Theory]
+        [InlineData(CommitFault.None)]
+        [InlineData(CommitFault.RolledBack)]
+        [InlineData(CommitFault.AcknowledgementLost)]
+        public async Task Withdrawal_IsRecordedWithAProtocol_AndTheStoreIsNotified(CommitFault fault)
         {
             var (aurora, _, mug, _) = await TwoShopsAsync();
             var paid = await PaidAsync(Service(), Request(99m, StorefrontPaymentMethod.Card, null, (mug.Id, 1)));
             var number = paid.Outcomes.Single().OrderNumber!;
             var actor = Guid.NewGuid();
 
+            _database.Commits.Fault = fault;
             var order = (await Service().RequestWithdrawalAsync(paid.Id, number, actor))!;
+            _database.Commits.Fault = CommitFault.None;
 
             Assert.Equal(_clock.Now, order.WithdrawalRequestedAt);
             Assert.Equal("DS-" + number[3..], order.WithdrawalProtocol);

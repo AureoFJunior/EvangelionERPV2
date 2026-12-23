@@ -10,10 +10,14 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
     public class EmployeeAbsenceService : IEmployeeAbsenceService<EmployeeAbsence>
     {
         private readonly IRepository<EmployeeAbsence> _absenceRepository;
+        private readonly IRepository<EmployeeVacationAccrual> _accrualRepository;
 
-        public EmployeeAbsenceService(IRepository<EmployeeAbsence> absenceRepository)
+        public EmployeeAbsenceService(
+            IRepository<EmployeeAbsence> absenceRepository,
+            IRepository<EmployeeVacationAccrual> accrualRepository)
         {
             _absenceRepository = absenceRepository;
+            _accrualRepository = accrualRepository;
         }
 
         public async Task<EmployeeAbsence> CreateAsync(EmployeeAbsence absence, string? plainCid = null)
@@ -28,9 +32,15 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
                 absence.Id = Guid.NewGuid();
                 absence.Cid = ProtectCid(absence.Type, plainCid);
 
-                EmployeeAbsence includedAbsence = await _absenceRepository.CreateAsync(absence);
-                await _absenceRepository.CommitAsync();
-                return includedAbsence;
+                return await _absenceRepository.ExecuteInTransactionAsync(async () =>
+                {
+                    if (IsVacation(absence))
+                        await ReserveVacationAsync(absence);
+
+                    EmployeeAbsence includedAbsence = await _absenceRepository.CreateAsync(absence);
+                    await _absenceRepository.CommitAsync();
+                    return includedAbsence;
+                });
             }
             catch (InsertDatabaseException)
             {
@@ -42,7 +52,7 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
             }
         }
 
-        public EmployeeAbsence Update(EmployeeAbsence absence, string? plainCid = null)
+        public async Task<EmployeeAbsence> UpdateAsync(EmployeeAbsence absence, string? plainCid = null)
         {
             if (absence == null)
                 throw new InsertDatabaseException($"{nameof(EmployeeAbsence)} is null.");
@@ -51,18 +61,26 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
             {
                 Normalize(absence);
 
-                EmployeeAbsence existentAbsence = _absenceRepository.GetById(absence.Id);
-                if (existentAbsence == null)
-                    throw new NotFoundDatabaseException($"{nameof(EmployeeAbsence)} was not found in database.");
+                return await _absenceRepository.ExecuteInTransactionAsync(async () =>
+                {
+                    EmployeeAbsence existentAbsence = await _absenceRepository.GetByIdAsync(absence.Id);
+                    if (existentAbsence == null)
+                        throw new NotFoundDatabaseException($"{nameof(EmployeeAbsence)} was not found in database.");
 
-                absence.Cid = string.IsNullOrWhiteSpace(plainCid)
-                    ? (absence.Type == (int)EnumEmployeeAbsenceType.Atestado ? existentAbsence.Cid : null)
-                    : ProtectCid(absence.Type, plainCid);
+                    if (IsVacation(absence))
+                        await ReserveVacationAsync(absence);
+                    else if (IsVacation(existentAbsence))
+                        await _accrualRepository.LockAccrualsAsync(existentAbsence.EmployeeId);
 
-                absence.UpdatedAt = DateTime.UtcNow;
-                EmployeeAbsence updatedAbsence = _absenceRepository.Update(absence);
-                _absenceRepository.Commit();
-                return updatedAbsence;
+                    absence.Cid = string.IsNullOrWhiteSpace(plainCid)
+                        ? (absence.Type == (int)EnumEmployeeAbsenceType.Atestado ? existentAbsence.Cid : null)
+                        : ProtectCid(absence.Type, plainCid);
+
+                    absence.UpdatedAt = DateTime.UtcNow;
+                    EmployeeAbsence updatedAbsence = _absenceRepository.Update(absence);
+                    await _absenceRepository.CommitAsync();
+                    return updatedAbsence;
+                });
             }
             catch (NotFoundDatabaseException)
             {
@@ -78,19 +96,25 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
             }
         }
 
-        public EmployeeAbsence Delete(Guid id)
+        public async Task<EmployeeAbsence> DeleteAsync(Guid id)
         {
             try
             {
-                EmployeeAbsence absence = _absenceRepository.GetById(id);
-                if (absence == null)
-                    throw new NotFoundDatabaseException($"{nameof(EmployeeAbsence)} was not found in database.");
+                return await _absenceRepository.ExecuteInTransactionAsync(async () =>
+                {
+                    EmployeeAbsence absence = await _absenceRepository.GetByIdAsync(id);
+                    if (absence == null)
+                        throw new NotFoundDatabaseException($"{nameof(EmployeeAbsence)} was not found in database.");
 
-                absence.IsActive = false;
-                absence.UpdatedAt = DateTime.UtcNow;
-                EmployeeAbsence deletedAbsence = _absenceRepository.Update(absence);
-                _absenceRepository.Commit();
-                return deletedAbsence;
+                    if (IsVacation(absence))
+                        await _accrualRepository.LockAccrualsAsync(absence.EmployeeId);
+
+                    absence.IsActive = false;
+                    absence.UpdatedAt = DateTime.UtcNow;
+                    EmployeeAbsence deletedAbsence = _absenceRepository.Update(absence);
+                    await _absenceRepository.CommitAsync();
+                    return deletedAbsence;
+                });
             }
             catch (NotFoundDatabaseException)
             {
@@ -100,6 +124,28 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
             {
                 throw new InsertDatabaseException("Unexpected error while deleting employee absence.", ex);
             }
+        }
+
+        private static bool IsVacation(EmployeeAbsence absence) => absence.Type == (int)EnumEmployeeAbsenceType.Vacation;
+
+        /// <summary>
+        /// Queues behind bookings of the same accrual, then refuses days another férias already takes:
+        /// the ledger adds up both, so the same day would be spent twice.
+        /// </summary>
+        private async Task ReserveVacationAsync(EmployeeAbsence absence)
+        {
+            await _accrualRepository.LockAccrualsAsync(absence.EmployeeId);
+
+            var overlapping = await _absenceRepository.GetAllAsync(
+                x => x.IsActive == true
+                     && x.Id != absence.Id
+                     && x.EmployeeId == absence.EmployeeId
+                     && x.Type == (int)EnumEmployeeAbsenceType.Vacation
+                     && x.StartDate <= absence.EndDate
+                     && x.EndDate >= absence.StartDate);
+
+            if (overlapping.Any())
+                throw new InsertDatabaseException("The férias period overlaps another period already scheduled for this employee.");
         }
 
         /// <summary>
