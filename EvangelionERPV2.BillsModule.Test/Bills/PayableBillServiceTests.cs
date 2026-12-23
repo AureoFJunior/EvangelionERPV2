@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using EvangelionERPV2.BillsModule.Application.Services;
 using EvangelionERPV2.ProductModule.Application.Interface;
 using EvangelionERPV2.Shared.DTOs;
+using EvangelionERPV2.Shared.Auditing;
 using EvangelionERPV2.Shared.Entities;
 using EvangelionERPV2.Shared.Enums;
 using EvangelionERPV2.Shared.Exceptions;
@@ -1187,7 +1188,7 @@ namespace EvangelionERPV2.BillsModule.Test
                 accruals ?? Mock.Of<IRepository<EmployeeVacationAccrual>>(),
                 new VacationProvisionDrawdownService(
                     accruals ?? Mock.Of<IRepository<EmployeeVacationAccrual>>(), payableBillRepo.Object,
-                    Mock.Of<IRepository<PayrollBillDetail>>(), enterpriseRepo.Object));
+                    Mock.Of<IRepository<PayrollBillDetail>>(), enterpriseRepo.Object, Mock.Of<IAuditTrailWriter>()));
 
             return (payableBillRepo, payableBillProductRepo, productRepo, productService, stockMovementStore, service, payableItemsStore);
         }

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Amazon.SecretsManager;
 using EvangelionERPV2.BillsModule.Application.Configs;
 using EvangelionERPV2.BillsModule.Application.Services;
@@ -9,6 +10,7 @@ using EvangelionERPV2.OrderModule.Application.Services;
 using EvangelionERPV2.OrderModule.Domain.Repositories;
 using EvangelionERPV2.ProductModule.Application.Interface;
 using EvangelionERPV2.ProductModule.Application.Services;
+using EvangelionERPV2.Shared.Auditing;
 using EvangelionERPV2.Shared.Context;
 using EvangelionERPV2.Shared.DTOs;
 using EvangelionERPV2.Shared.Entities;
@@ -304,6 +306,38 @@ namespace EvangelionERPV2.Test.Resilience
                 Assert.Equal(secondAmount, (await _context.PayableBill.AsNoTracking().SingleAsync(row => row.Id == second.Id)).Amount);
                 await AssertBalanceAsync(balance);
             }
+        }
+
+        [Theory]
+        [MemberData(nameof(Faults))]
+        public async Task AHandEditedVacationBill_LeavesTheOverwrittenAmountAndTheReasonInTheAuditTrail(CommitFault fault)
+        {
+            await SeedAsync();
+            var month = Today.AddMonths(-12);
+            var first = NewVacationBill(100m, dueIn: 0);
+            var second = NewVacationBill(80m, dueIn: 30);
+            await _database.SeedAsync(first, second, new PayrollBillDetail
+            {
+                Id = Guid.NewGuid(), EmployeeId = _employeeId, EnterpriseId = _enterpriseId, PayableBillId = first.Id,
+                ReferenceYear = month.Year, ReferenceMonth = month.Month, VacationProvision = 120m, IsActive = true
+            });
+            await Drawdown(_context).RecalculateAsync(_accrualId);
+            await PayableBills().UpdateAsync(new PayableBill
+            {
+                Id = second.Id, Description = "Editada", DueDate = second.DueDate, Amount = 75m, BillType = (int)EnumPayableBillType.Vacation
+            }, _enterpriseId);
+            await _context.AuditTrails.ExecuteDeleteAsync();
+
+            await UnderAsync(fault, () => PayableBills().DeleteAsync(first.Id, _enterpriseId));
+
+            var entry = Assert.Single(await _context.AuditTrails.AsNoTracking().ToListAsync());
+            Assert.Equal((nameof(PayableBill), second.Id, (Guid?)_enterpriseId, "EDIT"),
+                (entry.EntityName, entry.EntityId, entry.EnterpriseId, entry.Action));
+            using var changes = JsonDocument.Parse(entry.ChangesJson);
+            var amount = changes.RootElement.GetProperty("Amount");
+            Assert.Equal((75m, 0m), (amount.GetProperty("OldValue").GetDecimal(), amount.GetProperty("NewValue").GetDecimal()));
+            Assert.Equal("Vacation provision recalculated: gross 80.00 less 80.00 already provisioned.",
+                changes.RootElement.GetProperty("Reason").GetProperty("NewValue").GetString());
         }
 
         private async Task<PayableBill> ChangeAsync(PayableBillService bills, Guid billId, BillChange change)
@@ -716,7 +750,7 @@ namespace EvangelionERPV2.Test.Resilience
 
         private static VacationProvisionDrawdownService Drawdown(AppDbContext context) => new(
             new Repository<EmployeeVacationAccrual>(context), new Repository<PayableBill>(context),
-            new Repository<PayrollBillDetail>(context), new Repository<Enterprise>(context));
+            new Repository<PayrollBillDetail>(context), new Repository<Enterprise>(context), new AuditTrailWriter(context));
 
         private PayrollService Payroll() => new(Repository<EnterprisePayrollSettings>(), Repository<Employee>(),
             Repository<EmployeeAbsence>(), Repository<PayableBill>(), Repository<PayrollBillDetail>(), PayableBills());
