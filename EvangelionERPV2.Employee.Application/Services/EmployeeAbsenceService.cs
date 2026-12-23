@@ -163,18 +163,26 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
 
             var days = EmployeeVacationService.DaysOf(absence);
 
-            foreach (var accrual in await OpenAccrualsAsync(absence.EmployeeId))
+            foreach (var row in await OpenAccrualsAsync(absence.EmployeeId))
             {
+                var accrual = Recounted(row.AcquisitionStart, row.AcquisitionEnd, row.SoldDays, others);
                 if (!EmployeeVacationService.SpendsDaysOf(accrual, absence))
                     continue;
 
                 if (stored != null && EmployeeVacationService.SpendsDaysOf(accrual, stored) && days <= EmployeeVacationService.DaysOf(stored))
                     continue;
 
-                EmployeeVacationService.Reconcile(accrual, accrual.AcquisitionEnd, others, DateTime.UtcNow.Date);
                 if (days > accrual.RemainingDays)
                     throw new InsertDatabaseException($"Only {Math.Max(0, accrual.RemainingDays)} day(s) remain on this período aquisitivo.");
             }
+        }
+
+        /// <summary>What an accrual comes to under these absences, worked out on a copy nobody saves.</summary>
+        private static EmployeeVacationAccrual Recounted(DateTime start, DateTime end, int soldDays, List<EmployeeAbsence> absences)
+        {
+            var copy = new EmployeeVacationAccrual { AcquisitionStart = start, SoldDays = soldDays };
+            EmployeeVacationService.Reconcile(copy, end, absences, DateTime.UtcNow.Date);
+            return copy;
         }
 
         private async Task<List<EmployeeVacationAccrual>> OpenAccrualsAsync(Guid employeeId) =>
