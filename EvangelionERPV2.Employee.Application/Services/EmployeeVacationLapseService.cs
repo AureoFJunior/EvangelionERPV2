@@ -50,22 +50,20 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
 
                 try
                 {
-                    var outstanding = 0;
-
-                    await _accrualRepository.ExecuteInTransactionAsync(async () =>
+                    var outstanding = await _accrualRepository.ExecuteInTransactionAsync(async () =>
                     {
                         await _accrualRepository.LockForUpdateAsync(accrual.Id, cancellationToken);
 
                         var current = await _accrualRepository.GetByIdAsync(accrual.Id);
-                        outstanding = IsLapsing(current, today) ? current.RemainingDays : 0;
-                        if (outstanding == 0)
-                            return;
+                        if (!IsLapsing(current, today))
+                            return 0;
 
                         current.Status = (int)EnumVacationAccrualStatus.Lapsed;
                         current.UpdatedAt = DateTime.UtcNow;
 
                         _accrualRepository.Update(current);
                         await _accrualRepository.CommitAsync(cancellationToken);
+                        return current.RemainingDays;
                     }, cancellationToken);
 
                     if (outstanding == 0)
