@@ -150,7 +150,7 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
 
         /// <summary>
         /// Refuses days another férias already takes, and more days than the accrual that pays for them has
-        /// left. A stored férias may always keep or give back the days it holds.
+        /// left, or that no accrual can pay for. A stored férias may always keep or give back the days it holds.
         /// </summary>
         private async Task ReserveVacationAsync(EmployeeAbsence absence, EmployeeAbsence? stored = null)
         {
@@ -163,18 +163,42 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
 
             var days = EmployeeVacationService.DaysOf(absence);
 
-            foreach (var row in await OpenAccrualsAsync(absence.EmployeeId))
-            {
-                var accrual = Recounted(row.AcquisitionStart, row.AcquisitionEnd, row.SoldDays, others);
-                if (!EmployeeVacationService.SpendsDaysOf(accrual, absence))
-                    continue;
+            var accruals = await PayingAccrualsAsync(absence, others);
 
+            var staysInsideStored = stored != null && IsVacation(stored)
+                && absence.StartDate >= stored.StartDate.Date && absence.EndDate <= stored.EndDate.Date;
+            if (accruals.Count == 0 && !staysInsideStored)
+                throw new InsertDatabaseException(
+                    "The férias period starts outside every open período concessivo of this employee, so no período aquisitivo can pay for it.");
+
+            foreach (var accrual in accruals)
+            {
                 if (stored != null && EmployeeVacationService.SpendsDaysOf(accrual, stored) && days <= EmployeeVacationService.DaysOf(stored))
                     continue;
 
                 if (days > accrual.RemainingDays)
                     throw new InsertDatabaseException($"Only {Math.Max(0, accrual.RemainingDays)} day(s) remain on this período aquisitivo.");
             }
+        }
+
+        /// <summary>
+        /// The accruals whose período concessivo the férias starts in, including one the next ledger refresh
+        /// would create. A lapsed accrual pays for nothing.
+        /// </summary>
+        private async Task<List<EmployeeVacationAccrual>> PayingAccrualsAsync(EmployeeAbsence absence, List<EmployeeAbsence> others)
+        {
+            var rows = (await _accrualRepository.GetAllAsync(x => x.IsActive == true && x.EmployeeId == absence.EmployeeId)).ToList();
+            var employee = await _employeeRepository.GetByIdAsync(absence.EmployeeId)
+                ?? throw new NotFoundDatabaseException($"{nameof(Employee)} was not found in database.");
+
+            var open = rows
+                .Where(x => x.Status != (int)EnumVacationAccrualStatus.Lapsed)
+                .Select(x => Recounted(x.AcquisitionStart, x.AcquisitionEnd, x.SoldDays, others));
+            var missing = EmployeeVacationService.AcquisitionPeriods(employee, DateTime.UtcNow.Date)
+                .Where(period => rows.All(x => x.AcquisitionStart != period.Start))
+                .Select(period => Recounted(period.Start, period.End, soldDays: 0, others));
+
+            return open.Concat(missing).Where(x => EmployeeVacationService.SpendsDaysOf(x, absence)).ToList();
         }
 
         /// <summary>What an accrual comes to under these absences, worked out on a copy nobody saves.</summary>

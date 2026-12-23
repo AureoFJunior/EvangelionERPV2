@@ -477,6 +477,63 @@ namespace EvangelionERPV2.Test.Resilience
             await Assert.ThrowsAsync<InsertDatabaseException>(() => Absences().UpdateAsync(absence));
         }
 
+        [Theory]
+        [InlineData(-300)]
+        [InlineData(600)]
+        public async Task ADirectVacationAbsenceNoAccrualCanPayFor_IsRefused(int startsIn)
+        {
+            await SeedAsync();
+
+            var refused = await Assert.ThrowsAsync<InsertDatabaseException>(() => Absences().CreateAsync(NewVacation(startsIn, 5)));
+
+            Assert.Null(refused.InnerException);
+            Assert.Contains("outside every open período concessivo", refused.Message);
+            Assert.Empty(await _context.EmployeeAbsence.AsNoTracking().ToListAsync());
+        }
+
+        [Fact]
+        public async Task ADirectVacationAbsenceOnALapsedAccrual_IsRefused()
+        {
+            await SeedAsync();
+            await _context.EmployeeVacationAccrual.ExecuteUpdateAsync(
+                set => set.SetProperty(row => row.Status, (int)EnumVacationAccrualStatus.Lapsed));
+
+            var refused = await Assert.ThrowsAsync<InsertDatabaseException>(() => Absences().CreateAsync(NewVacation(40, 14)));
+
+            Assert.Contains("outside every open período concessivo", refused.Message);
+        }
+
+        [Fact]
+        public async Task ADirectVacationAbsence_IsCheckedAgainstAnAccrualTheLedgerHasNotCreatedYet()
+        {
+            await SeedAsync();
+
+            var refused = await Assert.ThrowsAsync<InsertDatabaseException>(() => Absences().CreateAsync(NewVacation(250, 31)));
+            Assert.Contains("Only 30 day(s) remain", refused.Message);
+
+            await Absences().CreateAsync(NewVacation(250, 30));
+            await Vacations().RefreshAsync(_employeeId, _enterpriseId);
+
+            var next = await _context.EmployeeVacationAccrual.AsNoTracking().SingleAsync(row => row.Id != _accrualId);
+            Assert.Equal(30, next.ScheduledDays);
+        }
+
+        [Fact]
+        public async Task AStoredVacationNoAccrualPaysFor_CanOnlyKeepOrGiveBackItsDays()
+        {
+            await SeedAsync();
+            var absence = NewVacation(-300, 10);
+            absence.Id = Guid.NewGuid();
+            await _database.SeedAsync(absence);
+
+            absence.EndDate = absence.StartDate.AddDays(4);
+            await Absences().UpdateAsync(absence);
+            Assert.Equal(absence.EndDate, (await _context.EmployeeAbsence.AsNoTracking().SingleAsync()).EndDate);
+
+            absence.EndDate = absence.StartDate.AddDays(5);
+            await Assert.ThrowsAsync<InsertDatabaseException>(() => Absences().UpdateAsync(absence));
+        }
+
         [Fact]
         public async Task AFaltaDuringAVacation_IsStillRecorded()
         {

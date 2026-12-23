@@ -375,7 +375,7 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
         /// <summary>
         /// Every período aquisitivo the employee's tenure has begun, oldest first.
         /// </summary>
-        private static IEnumerable<(DateTime Start, DateTime End)> AcquisitionPeriods(Employee employee, DateTime today)
+        internal static IEnumerable<(DateTime Start, DateTime End)> AcquisitionPeriods(Employee employee, DateTime today)
         {
             var horizon = employee.TerminationDate?.Date is { } termination && termination < today ? termination : today;
             var start = employee.HireDate.Date;
