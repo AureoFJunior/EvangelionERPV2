@@ -22,6 +22,7 @@ namespace EvangelionERPV2.BillsModule.Application.Services
         private readonly IRepository<StockMovement> _stockMovementRepository;
         private readonly IProductService<Product> _productService;
         private readonly IRepository<EmployeeVacationAccrual> _accrualRepository;
+        private readonly VacationProvisionDrawdownService _drawdownService;
         private readonly AppDbContext? _appDbContext;
 
         public PayableBillService(
@@ -32,6 +33,7 @@ namespace EvangelionERPV2.BillsModule.Application.Services
             IRepository<StockMovement> stockMovementRepository,
             IProductService<Product> productService,
             IRepository<EmployeeVacationAccrual> accrualRepository,
+            VacationProvisionDrawdownService drawdownService,
             AppDbContext? appDbContext = null)
         {
             _payableBillRepository = payableBillRepository;
@@ -41,6 +43,7 @@ namespace EvangelionERPV2.BillsModule.Application.Services
             _stockMovementRepository = stockMovementRepository;
             _productService = productService;
             _accrualRepository = accrualRepository;
+            _drawdownService = drawdownService;
             _appDbContext = appDbContext;
         }
 
@@ -396,10 +399,11 @@ namespace EvangelionERPV2.BillsModule.Application.Services
                 existing.UpdatedAt = now;
                 _payableBillRepository.Update(existing);
 
+                await _payableBillRepository.CommitAsync();
+                await ReleaseVacationProvisionAsync(existing);
+
                 var newContribution = EnterpriseBalanceContributionHelper.GetPayableRealizedContribution(existing, now.Date);
                 await ApplyEnterpriseBalanceDeltaAsync(existing.EnterpriseId, newContribution - oldContribution);
-
-                await _payableBillRepository.CommitAsync();
                 refundedEntity = existing;
             });
 
@@ -577,6 +581,7 @@ namespace EvangelionERPV2.BillsModule.Application.Services
 
                 await SoftDeleteAllItemsAsync(existing.Id);
                 await _payableBillRepository.CommitAsync();
+                await ReleaseVacationProvisionAsync(existing);
 
                 await ApplyEnterpriseBalanceDeltaAsync(existing.EnterpriseId, -oldContribution);
                 deletedEntity = existing;
@@ -604,6 +609,12 @@ namespace EvangelionERPV2.BillsModule.Application.Services
                 found != null && found.EnterpriseId == enterpriseId && found.IsActive == true
                     ? found
                     : throw new NotFoundDatabaseException($"{nameof(PayableBill)} was not found in database.");
+        }
+
+        private async Task ReleaseVacationProvisionAsync(PayableBill removed)
+        {
+            if (removed.EmployeeVacationAccrualId is { } accrualId)
+                await _drawdownService.RecalculateAsync(accrualId);
         }
 
         private async Task ExecuteInTransactionAsync(Func<Task> operation)

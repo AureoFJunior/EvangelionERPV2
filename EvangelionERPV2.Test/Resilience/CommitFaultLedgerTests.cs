@@ -270,6 +270,42 @@ namespace EvangelionERPV2.Test.Resilience
             Assert.NotEqual(billId, Assert.Single(await VacationPay().GenerateAsync(_enterpriseId, _accrualId)).PayableBillId);
         }
 
+        [Theory]
+        [InlineData(CommitFault.RolledBack, BillChange.Refund)]
+        [InlineData(CommitFault.AcknowledgementLost, BillChange.Refund)]
+        [InlineData(CommitFault.RolledBack, BillChange.Delete)]
+        [InlineData(CommitFault.AcknowledgementLost, BillChange.Delete)]
+        public async Task ARemovedVacationBill_HandsItsProvisionToTheOneStillStanding(CommitFault fault, BillChange change)
+        {
+            await SeedAsync();
+            var month = Today.AddMonths(-12);
+            var first = NewVacationBill(100m, dueIn: 0, isPaid: true);
+            var second = NewVacationBill(80m, dueIn: 30, isPaid: true);
+            await _database.SeedAsync(first, second, new PayrollBillDetail
+            {
+                Id = Guid.NewGuid(), EmployeeId = _employeeId, EnterpriseId = _enterpriseId, PayableBillId = first.Id,
+                ReferenceYear = month.Year, ReferenceMonth = month.Month, VacationProvision = 120m, IsActive = true
+            });
+            await _context.Enterprise.ExecuteUpdateAsync(set => set.SetProperty(row => row.CurrentBalance, -180m));
+
+            await Drawdown(_context).RecalculateAsync(_accrualId);
+            await AssertProvisionAsync(consumed: 120m, secondAmount: 60m, balance: -60m);
+
+            await UnderAsync(fault, () => ChangeAsync(PayableBills(), first.Id, change));
+            await AssertProvisionAsync(consumed: 80m, secondAmount: 0m, balance: 0m);
+
+            await UnderAsync(fault, () => ChangeAsync(PayableBills(), second.Id, change));
+            Assert.Equal(0m, (await _context.PayrollBillDetail.AsNoTracking().SingleAsync()).VacationProvisionConsumed);
+            await AssertBalanceAsync(0m);
+
+            async Task AssertProvisionAsync(decimal consumed, decimal secondAmount, decimal balance)
+            {
+                Assert.Equal(consumed, (await _context.PayrollBillDetail.AsNoTracking().SingleAsync()).VacationProvisionConsumed);
+                Assert.Equal(secondAmount, (await _context.PayableBill.AsNoTracking().SingleAsync(row => row.Id == second.Id)).Amount);
+                await AssertBalanceAsync(balance);
+            }
+        }
+
         private async Task<PayableBill> ChangeAsync(PayableBillService bills, Guid billId, BillChange change)
         {
             if (change == BillChange.Delete)
@@ -613,8 +649,12 @@ namespace EvangelionERPV2.Test.Resilience
             context ??= _context;
             return new PayableBillService(new Repository<PayableBill>(context), new Repository<PayableBillProduct>(context),
                 new Repository<Product>(context), new Repository<Enterprise>(context), new Repository<StockMovement>(context),
-                Products(context), new Repository<EmployeeVacationAccrual>(context), context);
+                Products(context), new Repository<EmployeeVacationAccrual>(context), Drawdown(context), context);
         }
+
+        private static VacationProvisionDrawdownService Drawdown(AppDbContext context) => new(
+            new Repository<EmployeeVacationAccrual>(context), new Repository<PayableBill>(context),
+            new Repository<PayrollBillDetail>(context), new Repository<Enterprise>(context));
 
         private PayrollService Payroll() => new(Repository<EnterprisePayrollSettings>(), Repository<Employee>(),
             Repository<EmployeeAbsence>(), Repository<PayableBill>(), Repository<PayrollBillDetail>(), PayableBills());
@@ -633,9 +673,7 @@ namespace EvangelionERPV2.Test.Resilience
         {
             context ??= _context;
             return new VacationPayService(new Repository<EmployeeVacationAccrual>(context), new Repository<Employee>(context),
-                new Repository<EmployeeAbsence>(context), new Repository<PayableBill>(context), PayableBills(context),
-                new VacationProvisionDrawdownService(new Repository<EmployeeVacationAccrual>(context),
-                    new Repository<PayableBill>(context), new Repository<PayrollBillDetail>(context)));
+                new Repository<EmployeeAbsence>(context), new Repository<PayableBill>(context), PayableBills(context), Drawdown(context));
         }
 
         private OrderService Orders()

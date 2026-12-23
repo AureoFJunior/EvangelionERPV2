@@ -1,6 +1,7 @@
 using EvangelionERPV2.Shared.Entities;
 using EvangelionERPV2.Shared.Enums;
 using EvangelionERPV2.Shared.Repositories;
+using EvangelionERPV2.Shared.Utils;
 
 using Serilog;
 
@@ -15,15 +16,18 @@ namespace EvangelionERPV2.BillsModule.Application.Services
         private readonly IRepository<EmployeeVacationAccrual> _accrualRepository;
         private readonly IRepository<PayableBill> _payableBillRepository;
         private readonly IRepository<PayrollBillDetail> _payrollDetailRepository;
+        private readonly IRepository<Enterprise> _enterpriseRepository;
 
         public VacationProvisionDrawdownService(
             IRepository<EmployeeVacationAccrual> accrualRepository,
             IRepository<PayableBill> payableBillRepository,
-            IRepository<PayrollBillDetail> payrollDetailRepository)
+            IRepository<PayrollBillDetail> payrollDetailRepository,
+            IRepository<Enterprise> enterpriseRepository)
         {
             _accrualRepository = accrualRepository;
             _payableBillRepository = payableBillRepository;
             _payrollDetailRepository = payrollDetailRepository;
+            _enterpriseRepository = enterpriseRepository;
         }
 
         /// <summary>
@@ -92,7 +96,7 @@ namespace EvangelionERPV2.BillsModule.Application.Services
 
         /// <summary>
         /// Writes each bill's netted <see cref="PayableBill.Amount"/>: its gross less the share of
-        /// the provision it consumed.
+        /// the provision it consumed. The enterprise balance follows the bills already paid.
         /// </summary>
         private async Task NetBillsAsync(
             List<PayableBill> bills,
@@ -109,6 +113,7 @@ namespace EvangelionERPV2.BillsModule.Application.Services
 
             var byId = bills.ToDictionary(x => x.Id);
             var changed = new List<PayableBill>();
+            var balanceDelta = 0m;
 
             foreach (var offset in offsets.Allocations)
             {
@@ -119,8 +124,10 @@ namespace EvangelionERPV2.BillsModule.Application.Services
                 if (bill.GrossAmount == gross && bill.Amount == netted)
                     continue;
 
+                balanceDelta -= EnterpriseBalanceContributionHelper.GetPayableRealizedContribution(bill, now.Date);
                 bill.GrossAmount = gross;
                 bill.Amount = netted;
+                balanceDelta += EnterpriseBalanceContributionHelper.GetPayableRealizedContribution(bill, now.Date);
                 bill.UpdatedAt = now;
                 changed.Add(bill);
             }
@@ -130,6 +137,16 @@ namespace EvangelionERPV2.BillsModule.Application.Services
 
             _payableBillRepository.UpdateRange(changed);
             await _payableBillRepository.CommitAsync(cancellationToken);
+
+            if (balanceDelta == 0m)
+                return;
+
+            var enterpriseId = bills[0].EnterpriseId;
+            await _enterpriseRepository.ExecuteUpdateAsync(
+                x => x.Id == enterpriseId,
+                set => set.SetProperty(x => x.CurrentBalance, x => x.CurrentBalance + balanceDelta)
+                    .SetProperty(x => x.UpdatedAt, now),
+                cancellationToken);
         }
 
         /// <summary>What the employee is actually paid for this bill, before any netting.</summary>

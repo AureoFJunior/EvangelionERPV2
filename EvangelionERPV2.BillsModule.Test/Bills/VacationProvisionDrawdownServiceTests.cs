@@ -354,7 +354,7 @@ namespace EvangelionERPV2.BillsModule.Test
                     });
 
                 Service = new VacationProvisionDrawdownService(
-                    accrualRepo.Object, billRepo.Object, detailRepo.Object);
+                    accrualRepo.Object, billRepo.Object, detailRepo.Object, Mock.Of<IRepository<Enterprise>>());
             }
 
             /// <param name="amount">

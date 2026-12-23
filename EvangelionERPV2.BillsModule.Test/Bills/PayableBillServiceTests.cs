@@ -1184,7 +1184,10 @@ namespace EvangelionERPV2.BillsModule.Test
                 enterpriseRepo.Object,
                 stockMovementRepo.Object,
                 productService.Object,
-                accruals ?? Mock.Of<IRepository<EmployeeVacationAccrual>>());
+                accruals ?? Mock.Of<IRepository<EmployeeVacationAccrual>>(),
+                new VacationProvisionDrawdownService(
+                    accruals ?? Mock.Of<IRepository<EmployeeVacationAccrual>>(), payableBillRepo.Object,
+                    Mock.Of<IRepository<PayrollBillDetail>>(), enterpriseRepo.Object));
 
             return (payableBillRepo, payableBillProductRepo, productRepo, productService, stockMovementStore, service, payableItemsStore);
         }
