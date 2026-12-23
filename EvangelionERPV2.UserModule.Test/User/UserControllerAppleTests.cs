@@ -69,10 +69,10 @@ namespace EvangelionERPV2.UserModule.Test.User
                 new Mock<IMapper>().Object,
                 configuration,
                 kmsProvider,
-                new TokenService(_refreshTokens.Object, configuration),
+                new TokenService(_refreshTokens.Object, new Mock<IRepository<UserEntity>>().Object, configuration),
                 new Mock<IEmailService<EmailStructure>>().Object,
                 new RecaptchaVerifier(new HttpClient(), configuration, kmsProvider),
-                new PasswordLoginService(users.Object),
+                new PasswordLoginService(users.Object, Mock.Of<IAttemptLimiter>()),
                 mfa,
                 new AppleSignInService(_apple.Validator(), users.Object))
             {

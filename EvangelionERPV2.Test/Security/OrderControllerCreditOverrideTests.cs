@@ -31,9 +31,9 @@ namespace EvangelionERPV2.Test.Security
 
             var orderService = new Mock<IOrderService<Order>>();
             orderService
-                .Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()))
-                .Callback<Order, bool, bool, string?>((_, allowOverride, _, _) => overrideSeen = allowOverride)
-                .ReturnsAsync((Order order, bool _, bool _, string? _messageId) => order);
+                .Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()))
+                .Callback<Order, bool, bool, string?, Guid?>((_, allowOverride, _, _, _) => overrideSeen = allowOverride)
+                .ReturnsAsync((Order order, bool _, bool _, string? _messageId, Guid? _) => order);
 
             var controller = CreateController(orderService.Object, enterpriseId, userId, authorized);
 
@@ -57,9 +57,9 @@ namespace EvangelionERPV2.Test.Security
 
             var orderService = new Mock<IOrderService<Order>>();
             orderService
-                .Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>()))
-                .Callback<Order, bool, bool, string?>((_, allowOverride, _, _) => overrideSeen = allowOverride)
-                .ReturnsAsync((Order order, bool _, bool _, string? _messageId) => order);
+                .Setup(x => x.CreateAsync(It.IsAny<Order>(), It.IsAny<bool>(), It.IsAny<bool>(), It.IsAny<string?>(), It.IsAny<Guid?>()))
+                .Callback<Order, bool, bool, string?, Guid?>((_, allowOverride, _, _, _) => overrideSeen = allowOverride)
+                .ReturnsAsync((Order order, bool _, bool _, string? _messageId, Guid? _) => order);
 
             var controller = CreateController(orderService.Object, enterpriseId, userId, authorized: true);
 
@@ -99,6 +99,12 @@ namespace EvangelionERPV2.Test.Security
                     It.IsAny<object>(),
                     RbacPolicies.Customers.CreditOverride))
                 .ReturnsAsync(authorized ? AuthorizationResult.Success() : AuthorizationResult.Failed());
+            authorization
+                .Setup(x => x.AuthorizeAsync(
+                    It.IsAny<ClaimsPrincipal>(),
+                    It.IsAny<object>(),
+                    RbacPolicies.Orders.OverridePrice))
+                .ReturnsAsync(AuthorizationResult.Failed());
 
             var controller = new OrderController(
                 orderService,

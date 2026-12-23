@@ -88,6 +88,20 @@ namespace EvangelionERPV2.EmployeeModule.Test
         }
 
         [Fact]
+        public async Task ScheduleAsync_WhenTheUnitIsReplayed_BooksTheDaysOnce()
+        {
+            var (sut, world) = await BuildScheduledSut();
+            var accrualId = world.Accruals[0].Id;
+            world.Replay = true;
+
+            await sut.ScheduleAsync(accrualId, EnterpriseId, world.Accruals[0].AcquisitionEnd.AddDays(10), 20);
+
+            var stored = Assert.Single(world.Accruals, x => x.Id == accrualId);
+            Assert.Equal(20, stored.ScheduledDays);
+            Assert.Single(world.Absences, x => x.Type == (int)EnumEmployeeAbsenceType.Vacation);
+        }
+
+        [Fact]
         public async Task RefreshAsync_AfterScheduling_KeepsTheBookingInsteadOfDriftingFromIt()
         {
             var (sut, world) = await BuildScheduledSut(hiredMonthsAgo: 14);
@@ -295,6 +309,7 @@ namespace EvangelionERPV2.EmployeeModule.Test
             public List<EmployeeVacationAccrual> Accruals { get; } = [];
             public List<EmployeeAbsence> Absences { get; } = [];
             public List<PayableBill> PayableBills { get; } = [];
+            public bool Replay { get; set; }
         }
 
         /// <summary>A ledger refreshed once, so the first period is closed and schedulable.</summary>
@@ -321,6 +336,26 @@ namespace EvangelionERPV2.EmployeeModule.Test
             var accruals = ListRepository(world.Accruals);
             var absences = ListRepository(world.Absences);
             var payableBills = ListRepository(world.PayableBills);
+
+            accruals.Setup(x => x.ExecuteInTransactionAsync(It.IsAny<Func<Task>>(), It.IsAny<CancellationToken>()))
+                .Returns(async (Func<Task> operation, CancellationToken _) =>
+                {
+                    if (!world.Replay)
+                    {
+                        await operation();
+                        return;
+                    }
+
+                    var accrualSnapshot = world.Accruals.Select(Copy).ToList();
+                    var absenceSnapshot = world.Absences.Select(Copy).ToList();
+                    await operation();
+
+                    world.Accruals.Clear();
+                    world.Accruals.AddRange(accrualSnapshot.Select(Copy));
+                    world.Absences.Clear();
+                    world.Absences.AddRange(absenceSnapshot.Select(Copy));
+                    await operation();
+                });
 
             var employees = new Mock<IRepository<Employee>>();
             employees.Setup(x => x.GetByIdAsync(EmployeeId)).ReturnsAsync(world.Employee);
@@ -365,6 +400,10 @@ namespace EvangelionERPV2.EmployeeModule.Test
         }
 
         /// <summary>A standing férias bill for the stretch falling due on <paramref name="dueDate"/>.</summary>
+        private static T Copy<T>(T entity) where T : class =>
+            (T)typeof(object).GetMethod("MemberwiseClone", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!
+                .Invoke(entity, null)!;
+
         private static PayableBill VacationBill(EmployeeVacationAccrual accrual, DateTime dueDate) => new()
         {
             Id = Guid.NewGuid(),

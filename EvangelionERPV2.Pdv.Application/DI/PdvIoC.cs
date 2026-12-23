@@ -1,3 +1,4 @@
+using EvangelionERPV2.Shared.DI;
 using Amazon.SecretsManager;
 using EvangelionERPV2.PdvModule.Application.Interface;
 using EvangelionERPV2.PdvModule.Application.Services;
@@ -5,7 +6,6 @@ using EvangelionERPV2.Shared.Configs;
 using EvangelionERPV2.Shared.Context;
 using EvangelionERPV2.Shared.Repositories;
 using EvangelionERPV2.Shared.Utils;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Serilog;
@@ -26,9 +26,7 @@ namespace EvangelionERPV2.PdvModule.Application.DI
                 services.AddLogging();
 
                 #region DataBase
-                var kmsProvider = new AWSKMSKeyProvider(new AmazonSecretsManagerClient(Amazon.RegionEndpoint.USEast1), configuration);
-                services.AddDbContextPool<AppDbContext>(options =>
-                    options.UseSqlServer(kmsProvider.GetKMSKey(configuration.GetConnectionString("DefaultConnection") ?? string.Empty)));
+                services.AddAppDbContext(configuration);
                 #endregion
 
                 #region Mapper

@@ -45,6 +45,13 @@ services:
   evangelionerpv2:
     ports: !override []
 
+  # Only the API calls these, over the Docker network.
+  whisper:
+    ports: !override []
+
+  piper:
+    ports: !override []
+
 volumes:
   caddy_data:
   caddy_config:

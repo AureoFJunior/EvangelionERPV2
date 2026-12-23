@@ -13,6 +13,9 @@ namespace EvangelionERPV2.Shared.Security
 
         public const string TokenScope = "token_scope";
 
+        /// <summary><see cref="Entities.User.TokenVersion"/> when the token was issued. A token without it counts as version 0.</summary>
+        public const string TokenVersion = "token_version";
+
         /// <summary>
         /// Limen's service account. Its endpoints read across tenants and filter on the
         /// listed/published flags instead, so the tenant query filter is off for it.

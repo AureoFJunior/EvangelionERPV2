@@ -26,34 +26,19 @@ namespace EvangelionERPV2.Shared.Repositories
         {
             ArgumentNullException.ThrowIfNull(operation);
 
-            var strategy = _context.Database.CreateExecutionStrategy();
-            strategy.Execute(() =>
+            ExecuteInTransaction(() =>
             {
-                _context.ChangeTracker.Clear();
-
-                using var transaction = _context.Database.BeginTransaction();
                 operation();
-                transaction.Commit();
-            });
+                return true;
+            }, cancellation);
         }
 
         public virtual TResult ExecuteInTransaction<TResult>(Func<TResult> operation, CancellationToken cancellation = default)
         {
             ArgumentNullException.ThrowIfNull(operation);
 
-            var strategy = _context.Database.CreateExecutionStrategy();
-            TResult result = default!;
-
-            strategy.Execute(() =>
-            {
-                _context.ChangeTracker.Clear();
-
-                using var transaction = _context.Database.BeginTransaction();
-                result = operation();
-                transaction.Commit();
-            });
-
-            return result;
+            _context.ChangeTracker.Clear();
+            return _context.InTransaction(operation);
         }
 
         public virtual TEntity GetById(Guid id)
@@ -178,14 +163,10 @@ namespace EvangelionERPV2.Shared.Repositories
         {
             ArgumentNullException.ThrowIfNull(operation);
 
-            var strategy = _context.Database.CreateExecutionStrategy();
-            return strategy.ExecuteAsync(async (CancellationToken token) =>
+            return ExecuteInTransactionAsync(async () =>
             {
-                _context.ChangeTracker.Clear();
-
-                await using var transaction = await _context.Database.BeginTransactionAsync(token);
                 await operation();
-                await transaction.CommitAsync(token);
+                return true;
             }, cancellation);
         }
 
@@ -193,16 +174,9 @@ namespace EvangelionERPV2.Shared.Repositories
         {
             ArgumentNullException.ThrowIfNull(operation);
 
-            var strategy = _context.Database.CreateExecutionStrategy();
-            return strategy.ExecuteAsync(async (CancellationToken token) =>
-            {
-                _context.ChangeTracker.Clear();
-
-                await using var transaction = await _context.Database.BeginTransactionAsync(token);
-                var result = await operation();
-                await transaction.CommitAsync(token);
-                return result;
-            }, cancellation);
+            _context.ChangeTracker.Clear();
+            return _context.InTransactionAsync<TResult>(
+                async (commit, _) => await commit(await operation()), cancellation);
         }
 
         public virtual async Task<Guid> GetLastId()
@@ -356,6 +330,12 @@ namespace EvangelionERPV2.Shared.Repositories
                 cancellation);
 #pragma warning restore EF1002, S2077
         }
+
+        public virtual Task<int> ExecuteUpdateAsync(
+            Expression<Func<TEntity, bool>> predicate,
+            Action<Microsoft.EntityFrameworkCore.Query.UpdateSettersBuilder<TEntity>> setters,
+            CancellationToken cancellation = default) =>
+            _context.Set<TEntity>().IgnoreQueryFilters().Where(predicate).ExecuteUpdateAsync(setters, cancellation);
 
         public virtual async Task<TEntity> CreateAsync(TEntity entity)
         {

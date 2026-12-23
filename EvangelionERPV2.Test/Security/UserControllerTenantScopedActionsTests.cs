@@ -49,7 +49,7 @@ namespace EvangelionERPV2.Test.Security
         {
             var configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();
             var kmsProvider = new AWSKMSKeyProvider(new Mock<IAmazonSecretsManager>().Object, configuration);
-            var tokenService = new TokenService(new Mock<IRepository<RefreshToken>>().Object, configuration);
+            var tokenService = new TokenService(new Mock<IRepository<RefreshToken>>().Object, new Mock<IRepository<User>>().Object, configuration);
 
             return new UserController(
                 _service.Object,
@@ -60,7 +60,7 @@ namespace EvangelionERPV2.Test.Security
                 tokenService,
                 new Mock<IEmailService<EmailStructure>>().Object,
                 new RecaptchaVerifier(new HttpClient(), configuration, kmsProvider),
-                new PasswordLoginService(_repository.Object),
+                new PasswordLoginService(_repository.Object, new InMemoryAttemptLimiter()),
                 null!, null!);
         }
 

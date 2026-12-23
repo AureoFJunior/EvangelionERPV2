@@ -83,5 +83,8 @@ namespace EvangelionERPV2.Shared.Entities
 
         /// <summary>When the shopper exercised the 7-day withdrawal right (CDC art. 49) on the storefront.</summary>
         public DateTime? WithdrawalRequestedAt { get; set; } = null;
+
+        /// <summary>Who authorized a line priced below the catalog; null when every line is at or above it.</summary>
+        public Guid? BelowCatalogApprovedByUserId { get; set; } = null;
     }
 }

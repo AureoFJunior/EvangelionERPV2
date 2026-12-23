@@ -27,7 +27,14 @@ namespace EvangelionERPV2.OrderModule.Application.Interface
         /// sets it: that sale already happened at the till, so refusing it here would lose the
         /// revenue without putting the goods back on the shelf.
         /// </param>
-        Task<Order> CreateAsync(Order order, bool allowCreditOverride = false, bool allowNegativeStock = false, string? messageId = null);
+        /// <param name="belowCatalogApproverId">
+        /// A back-office (ERP channel) line priced below the catalog is refused unless this is set,
+        /// and then it is recorded on the order. Only a caller holding orders.price.override sets it.
+        /// </param>
+        Task<Order> CreateAsync(Order order, bool allowCreditOverride = false, bool allowNegativeStock = false, string? messageId = null, Guid? belowCatalogApproverId = null);
+
+        /// <summary>The product and catalog-price checks of <see cref="CreateAsync"/>, run before an order is enqueued.</summary>
+        Task AssertCatalogPricesAsync(Order order, Guid? belowCatalogApproverId);
         Task<Order> RefundAsync(Guid id, Guid enterpriseId, string reason);
         Task<IEnumerable<Order>> GetByEnterpriseIdAsync(Guid enterpriseId, int? pageNumber = null, int? pageSize = null);
         /// <summary>

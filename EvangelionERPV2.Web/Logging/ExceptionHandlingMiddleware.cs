@@ -111,9 +111,9 @@ namespace EvangelionERPV2.Web.Logging
                 ArgumentException or FormatException => StatusCodes.Status400BadRequest,
                 UnauthorizedAccessException or SecurityTokenException => StatusCodes.Status401Unauthorized,
                 NotFoundDatabaseException => StatusCodes.Status204NoContent,
-                PeriodClosedException or CreditLimitExceededException => StatusCodes.Status409Conflict,
+                PeriodClosedException or CreditLimitExceededException or PriceBelowCatalogException => StatusCodes.Status409Conflict,
 
-                MessageBrokerUnavailableException => StatusCodes.Status503ServiceUnavailable,
+                MessageBrokerUnavailableException or AttemptLimiterUnavailableException => StatusCodes.Status503ServiceUnavailable,
 
                 _ => StatusCodes.Status500InternalServerError
             };
@@ -121,7 +121,7 @@ namespace EvangelionERPV2.Web.Logging
 
         private static bool ShouldLogExceptionDetails(Exception ex)
         {
-            return ex is not (ArgumentException or FormatException or NotFoundDatabaseException or PeriodClosedException or CreditLimitExceededException or UnauthorizedAccessException or SecurityTokenException);
+            return ex is not (ArgumentException or FormatException or NotFoundDatabaseException or PeriodClosedException or CreditLimitExceededException or PriceBelowCatalogException or UnauthorizedAccessException or SecurityTokenException);
         }
 
         private ProblemDetails CreateProblemDetails(Exception ex, int statusCode, string traceId)
@@ -143,7 +143,7 @@ namespace EvangelionERPV2.Web.Logging
                 return GetSafeBadRequestDetail(ex);
 
             if (statusCode == StatusCodes.Status409Conflict)
-                return ex is PeriodClosedException or CreditLimitExceededException ? ex.Message : null;
+                return ex is PeriodClosedException or CreditLimitExceededException or PriceBelowCatalogException ? ex.Message : null;
 
             if (statusCode == StatusCodes.Status401Unauthorized)
                 return null;

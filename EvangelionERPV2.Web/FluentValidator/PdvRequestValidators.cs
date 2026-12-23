@@ -81,6 +81,10 @@ namespace EvangelionERPV2.Web.FluentValidator
             RuleFor(x => x.SurchargeAmount)
                 .GreaterThanOrEqualTo(0).WithMessage("SurchargeAmount must be zero or greater.");
 
+            RuleFor(x => x.DiscountApproval!)
+                .SetValidator(new PdvDiscountApprovalRequestValidator())
+                .When(x => x.DiscountApproval != null);
+
             RuleFor(x => x.Items)
                 .NotEmpty().WithMessage("A sale must have at least one item.")
                 .Must(items => items.Count() <= MaxItems).WithMessage("Too many items on one sale.");
@@ -198,6 +202,56 @@ namespace EvangelionERPV2.Web.FluentValidator
             RuleFor(x => x.Permission)
                 .NotEmpty().WithMessage("Permission is required.")
                 .MaximumLength(64).WithMessage("Permission is too long.");
+
+            RuleFor(x => x.Amount).GreaterThanOrEqualTo(0).WithMessage("Amount must be zero or greater.");
+            RuleFor(x => x.ApprovedGross)
+                .GreaterThanOrEqualTo(0).WithMessage("ApprovedGross must be zero or greater.")
+                .Must(value => decimal.Round(value, 2) == value).WithMessage("ApprovedGross has at most two decimal places.");
+            RuleFor(x => x.Proof).MaximumLength(1024).WithMessage("Proof is too long.");
+        }
+    }
+
+    public sealed class ApproveOverrideRequestValidator : AbstractValidator<ApproveOverrideRequestDTO>
+    {
+        public ApproveOverrideRequestValidator()
+        {
+            RuleFor(x => x.ApprovalId).NotEmpty().WithMessage("ApprovalId is required.");
+            RuleFor(x => x.SupervisorUserId).NotEmpty().WithMessage("SupervisorUserId is required.");
+
+            RuleFor(x => x.Pin)
+                .NotEmpty().WithMessage("Pin is required.")
+                .MaximumLength(12).WithMessage("Pin must be 6 to 12 digits.");
+
+            RuleFor(x => x.Permission)
+                .NotEmpty().WithMessage("Permission is required.")
+                .MaximumLength(64).WithMessage("Permission is too long.");
+
+            RuleFor(x => x.Amount).GreaterThanOrEqualTo(0).WithMessage("Amount must be zero or greater.");
+            RuleFor(x => x.ApprovedGross)
+                .GreaterThanOrEqualTo(0).WithMessage("ApprovedGross must be zero or greater.")
+                .Must(value => decimal.Round(value, 2) == value).WithMessage("ApprovedGross has at most two decimal places.");
+        }
+    }
+
+    public sealed class PdvDiscountApprovalRequestValidator : AbstractValidator<PdvDiscountApprovalRequestDTO>
+    {
+        public PdvDiscountApprovalRequestValidator()
+        {
+            RuleFor(x => x.ApprovalId).NotEmpty().WithMessage("ApprovalId is required.");
+            RuleFor(x => x.SupervisorUserId).NotEmpty().WithMessage("SupervisorUserId is required.");
+            RuleFor(x => x.ApprovedGross)
+                .GreaterThanOrEqualTo(0).WithMessage("ApprovedGross must be zero or greater.")
+                .Must(value => decimal.Round(value, 2) == value).WithMessage("ApprovedGross has at most two decimal places.");
+            RuleFor(x => x.Proof).MaximumLength(1024).WithMessage("Proof is too long.");
+        }
+    }
+
+    public sealed class SetPdvDiscountLimitRequestValidator : AbstractValidator<SetPdvDiscountLimitRequestDTO>
+    {
+        public SetPdvDiscountLimitRequestValidator()
+        {
+            RuleFor(x => x.Percent)
+                .InclusiveBetween(0m, 100m).WithMessage("Percent must be between 0 and 100.");
         }
     }
 

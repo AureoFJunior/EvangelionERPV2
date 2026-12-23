@@ -24,6 +24,7 @@ namespace EvangelionERPV2.OrderModule.Application.DI
                 #endregion
 
                 services.AddSingleton<IDistributedLease, RedisLease>();
+                services.AddSingleton<IAttemptLimiter, RedisAttemptLimiter>();
 
                 services.AddHostedService<ProcessedMessageRetentionWorker>();
 

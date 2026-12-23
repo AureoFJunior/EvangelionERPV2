@@ -29,18 +29,37 @@ namespace EvangelionERPV2.EmployeeModule.Application.Services
         {
             try
             {
-                return await _employeeRepository.ExecuteInTransactionAsync(async () =>
+                employee.Id = Guid.NewGuid();
+                employee.Picture = string.Empty;
+
+                var bucketName = SharedFunctions.GetEmployeeBucketName(_configuration);
+                string? keyName = null;
+                if (!string.IsNullOrWhiteSpace(picturePayload))
                 {
-                    employee.Id = Guid.NewGuid();
-                    employee.Picture = string.Empty;
-                    Employee includedEmployee = await _employeeRepository.CreateAsync(employee);
-                    await _employeeRepository.CommitAsync();
+                    if (string.IsNullOrWhiteSpace(bucketName))
+                        throw new InvalidOperationException("AWS bucket name is not configured.");
 
-                    if (string.IsNullOrWhiteSpace(picturePayload))
+                    keyName = SharedFunctions.GenerateStorageObjectKey("employees", employee.Id);
+                    using var content = SharedFunctions.GetMemoryStreamFromBase64Payload(picturePayload);
+                    await (await GetS3ClientAsync()).CreateItemAsync(bucketName, keyName, content);
+                    employee.Picture = SharedFunctions.EnsureEncryptedAddress(keyName);
+                    employee.UpdatedAt = DateTime.UtcNow;
+                }
+
+                try
+                {
+                    return await _employeeRepository.ExecuteInTransactionAsync(async () =>
+                    {
+                        Employee includedEmployee = await _employeeRepository.CreateAsync(employee);
+                        await _employeeRepository.CommitAsync();
                         return includedEmployee;
-
-                    return await UpdatePictureAsync(includedEmployee, picturePayload);
-                });
+                    });
+                }
+                catch when (keyName != null)
+                {
+                    await (await GetS3ClientAsync()).DeleteItemIfExistsAsync(bucketName, keyName);
+                    throw;
+                }
             }
             catch (InsertDatabaseException)
             {

@@ -15,6 +15,9 @@ namespace EvangelionERPV2.Shared.DTOs
         public int Status { get; set; }
         public IEnumerable<OrderLineItemRequestDTO> Items { get; set; } = [];
 
+        /// <summary>Set at enqueue time only for a caller holding orders.price.override; must equal <see cref="UserId"/>.</summary>
+        public Guid? BelowCatalogApprovedByUserId { get; set; }
+
         /// <summary>
         /// The broker's message id, carried so the API can refuse to create the same order twice.
         /// Empty when the order did not come from the queue.

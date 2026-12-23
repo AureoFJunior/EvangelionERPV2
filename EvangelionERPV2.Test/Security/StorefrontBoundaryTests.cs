@@ -81,7 +81,7 @@ public sealed class StorefrontBoundaryTests
     public async Task CheckoutEndpoints_MapServiceResults_AndRequireAnActorForWithdrawal()
     {
         var checkout = new Mock<IStorefrontCheckoutService>();
-        checkout.SetupGet(s => s.SimulationEnabled).Returns(true);
+        checkout.SetupGet(s => s.PaymentsAvailable).Returns(true);
         checkout.Setup(s => s.QuoteAsync(It.IsAny<IReadOnlyList<StorefrontCartLineDTO>>())).ReturnsAsync(EmptyQuote);
         checkout.Setup(s => s.CreateAsync(It.IsAny<StorefrontCheckoutRequestDTO>())).ReturnsAsync(new StorefrontCheckoutResultDTO(null, EmptyQuote));
         checkout.Setup(s => s.GetAsync(It.IsAny<Guid>())).ReturnsAsync((StorefrontCheckoutDTO?)null);
@@ -105,6 +105,7 @@ public sealed class StorefrontBoundaryTests
         Assert.IsType<ConflictObjectResult>(await controller.CreateCheckout(request));
         Assert.IsType<NotFoundResult>(await controller.GetCheckout(id));
         Assert.IsType<NotFoundResult>(await controller.RenewPix(id));
+        Assert.IsType<NotFoundResult>(await controller.ResumePayment(id));
         Assert.IsType<NotFoundResult>(await controller.Simulate(id, new(StorefrontSimulatedOutcome.Approve)));
         Assert.IsType<OkObjectResult>(await controller.Purchases(id));
         Assert.IsType<NotFoundResult>(await controller.Purchase(id));
@@ -188,7 +189,7 @@ public sealed class StorefrontBoundaryTests
         IStorefrontService storefront,
         IStorefrontCheckoutService checkout,
         IStorefrontCategoryService categories) =>
-        new(storefront, checkout, categories, null!, null!, null!,
+        new(storefront, checkout, Mock.Of<IStorefrontPaymentMethodService>(), categories, null!, null!, null!,
             new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["Storefront:PlatformEnterpriseId"] = Platform.ToString()

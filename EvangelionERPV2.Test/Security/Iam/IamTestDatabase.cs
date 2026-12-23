@@ -19,7 +19,7 @@ namespace EvangelionERPV2.Test.Security.Iam
             _keepAlive = new SqliteConnection(_connectionString);
             _keepAlive.Open();
             using var schema = CreateContext();
-            foreach (var type in new[] { typeof(Enterprise), typeof(User), typeof(UserPermissionGrant), typeof(AuditTrail) })
+            foreach (var type in new[] { typeof(Enterprise), typeof(User), typeof(UserPermissionGrant), typeof(AuditTrail), typeof(RefreshToken) })
             {
                 var entity = schema.Model.FindEntityType(type)!;
                 var columns = entity.GetProperties()

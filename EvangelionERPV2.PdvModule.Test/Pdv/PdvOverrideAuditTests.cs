@@ -1,4 +1,5 @@
 using EvangelionERPV2.Shared.Entities;
+using EvangelionERPV2.Shared.Enums;
 
 namespace EvangelionERPV2.PdvModule.Test.Pdv;
 
@@ -18,7 +19,7 @@ public class PdvOverrideAuditTests
             terminalId: "CAIXA-01",
             clientSaleId: Guid.NewGuid(),
             permission: "pdv.item.void",
-            succeeded: false,
+            outcome: EnumPdvApprovalOutcome.PinRefused,
             occurredAt: DateTime.UtcNow);
 
         Assert.False(audit.Succeeded);
@@ -48,7 +49,7 @@ public class PdvOverrideAuditTests
             terminalId: "CAIXA-01",
             clientSaleId: clientSaleId,
             permission: "pdv.item.void",
-            succeeded: true,
+            outcome: EnumPdvApprovalOutcome.Approved,
             occurredAt: DateTime.UtcNow);
 
         Assert.Equal(clientOverrideId, audit.ClientOverrideId);

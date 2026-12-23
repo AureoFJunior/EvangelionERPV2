@@ -53,6 +53,7 @@ namespace EvangelionERPV2.ProductModule.Application.Services
                 var productsToInvalidate = new HashSet<Guid>();
                 var includedProduct = await _productRepository.ExecuteInTransactionAsync(async () =>
                 {
+                    product.Product.StorageQuantity = 0;
                     var family = await EnsureVariantGroupIsValidAsync(product.Product);
                     if (family != null)
                     {
@@ -133,6 +134,7 @@ namespace EvangelionERPV2.ProductModule.Application.Services
             try
             {
                 var productsToInvalidate = new HashSet<Guid> { product.Id };
+                var requestedQuantity = product.StorageQuantity;
                 var updatedProduct = await _productRepository.ExecuteInTransactionAsync(async () =>
                 {
                     Product existentProduct = _productRepository is IProductRepository<Product> products
@@ -142,7 +144,6 @@ namespace EvangelionERPV2.ProductModule.Application.Services
                     if (existentProduct == null)
                         throw new NotFoundDatabaseException($"{nameof(Product)} was not found in database.");
 
-                    var requestedQuantity = product.StorageQuantity;
                     var stockDelta = requestedQuantity - existentProduct.StorageQuantity;
                     product.StorageQuantity = existentProduct.StorageQuantity;
 
@@ -211,25 +212,29 @@ namespace EvangelionERPV2.ProductModule.Application.Services
         /// Both variant-group rules, as <see cref="ArgumentException"/> so a caller mistake answers
         /// 400 instead of 500. A group is a presentation grouping inside one enterprise: nothing
         /// else enforces that, and a group borrowed from another tenant would publish that tenant's
-        /// rows on the same storefront card. The duplicate-label check is also a filtered unique
+        /// rows on the same storefront card. The id is the client's to choose, so one that names another
+        /// tenant's group or product is refused, whether or not that group has rows yet. The duplicate-label check is also a filtered unique
         /// index — this one exists so the common case reads as a validation failure rather than a
         /// SQL violation, and the index stays as the backstop for the concurrent write.
         /// </summary>
         /// <returns>The name and category the group's other rows carry, or null when it has none yet.</returns>
         private async Task<Family?> EnsureVariantGroupIsValidAsync(Product product)
         {
-            if (!product.VariantGroupId.HasValue)
+            if (product.VariantGroupId is not { } group)
                 return null;
+
+            if (await _appDbContext.Product.IgnoreQueryFilters().AnyAsync(other =>
+                    (other.Id == group || other.VariantGroupId == group) && other.EnterpriseId != product.EnterpriseId)
+                || await _appDbContext.ProductVariantGroup.IgnoreQueryFilters().AnyAsync(family =>
+                    family.Id == group && family.EnterpriseId != product.EnterpriseId))
+                throw new ArgumentException("This variant group is not valid.");
 
             var siblings = await _appDbContext.Product
                 .IgnoreQueryFilters()
                 .AsNoTracking()
                 .Where(other => other.VariantGroupId == product.VariantGroupId && other.Id != product.Id)
-                .Select(other => new { other.EnterpriseId, other.VariantLabel, other.IsActive, other.Name, other.StorefrontCategoryId })
+                .Select(other => new { other.VariantLabel, other.IsActive, other.Name, other.StorefrontCategoryId })
                 .ToListAsync();
-
-            if (siblings.Any(sibling => sibling.EnterpriseId != product.EnterpriseId))
-                throw new ArgumentException("A variant group cannot span enterprises.");
 
             if (siblings.Any(sibling => sibling.IsActive == true
                     && string.Equals(sibling.VariantLabel, product.VariantLabel, StringComparison.OrdinalIgnoreCase)))

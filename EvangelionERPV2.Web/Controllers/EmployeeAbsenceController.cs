@@ -163,6 +163,11 @@ namespace EvangelionERPV2.Web.Controllers
                 EmployeeAbsence createdAbsence = await _absenceService.CreateAsync(absence, request.Cid);
                 return Ok(_mapper.Map<EmployeeAbsenceDTO>(createdAbsence));
             }
+            catch (InsertDatabaseException exdb) when (exdb.InnerException == null)
+            {
+                Log.Logger.Information("Employee absence refused. ErrorType={ErrorType}", exdb.GetType().Name);
+                return BadRequest(exdb.Message);
+            }
             catch (Exception)
             {
                 throw;
@@ -200,11 +205,16 @@ namespace EvangelionERPV2.Web.Controllers
                     existingAbsence.IsJustified = request.IsJustified.Value;
                 existingAbsence.Reason = request.Reason?.Trim();
 
-                EmployeeAbsence updatedAbsence = _absenceService.Update(existingAbsence, request.Cid);
+                EmployeeAbsence updatedAbsence = await _absenceService.UpdateAsync(existingAbsence, request.Cid);
                 if (updatedAbsence == null)
                     return NoContent();
 
                 return Ok(_mapper.Map<EmployeeAbsenceDTO>(updatedAbsence));
+            }
+            catch (InsertDatabaseException exdb) when (exdb.InnerException == null)
+            {
+                Log.Logger.Information("Employee absence refused. ErrorType={ErrorType}", exdb.GetType().Name);
+                return BadRequest(exdb.Message);
             }
             catch (NotFoundDatabaseException exnf)
             {
@@ -238,7 +248,7 @@ namespace EvangelionERPV2.Web.Controllers
                 if (absence == null || absence.EnterpriseId != enterpriseId || absence.IsActive != true)
                     return NoContent();
 
-                EmployeeAbsence deletedAbsence = _absenceService.Delete(id);
+                EmployeeAbsence deletedAbsence = await _absenceService.DeleteAsync(id);
                 if (deletedAbsence == null)
                     return NoContent();
 

@@ -138,6 +138,7 @@ namespace EvangelionERPV2.AiModule.Application.Services
 
             await _actions.ExecuteInTransactionAsync(async () =>
             {
+                acquired = false;
                 await _actions.LockForUpdateAsync(actionId, cancellation);
                 current = await _actions.GetByIdAsync(actionId);
 

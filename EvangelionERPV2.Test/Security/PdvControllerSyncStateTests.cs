@@ -112,7 +112,7 @@ namespace EvangelionERPV2.Test.Security
         }
 
         [Fact]
-        public async Task GetSyncState_SendsAVerifierOnlyForSupervisors()
+        public async Task GetSyncState_NeverSendsAnythingDerivedFromThePin()
         {
             var supervisor = BuildUser(EnumAccessLevel.Supervisor, pin: "482913");
             var cashier = BuildUser(EnumAccessLevel.Employee, pin: "111111");
@@ -121,8 +121,9 @@ namespace EvangelionERPV2.Test.Security
 
             var dto = await Read(controller);
 
-            Assert.Equal(supervisor.PdvPinVerifier, Assert.Single(dto.Operators, op => op.UserId == supervisor.Id).PinVerifier);
-            Assert.Null(Assert.Single(dto.Operators, op => op.UserId == cashier.Id).PinVerifier);
+            Assert.True(Assert.Single(dto.Operators, op => op.UserId == supervisor.Id).CanApprove);
+            Assert.False(Assert.Single(dto.Operators, op => op.UserId == cashier.Id).CanApprove);
+            Assert.DoesNotContain(supervisor.PdvPinVerifier!, System.Text.Json.JsonSerializer.Serialize(dto));
         }
 
         [Fact]
@@ -149,7 +150,7 @@ namespace EvangelionERPV2.Test.Security
 
             var operatorDto = Assert.Single(dto.Operators);
             Assert.Equal([RbacPermissions.Pdv.Operate], operatorDto.Permissions);
-            Assert.Null(operatorDto.PinVerifier);
+            Assert.False(operatorDto.CanApprove);
         }
 
         [Fact]
@@ -176,7 +177,12 @@ namespace EvangelionERPV2.Test.Security
             _failedOverrides.Add(PdvOverrideAudit.Record(
                 _callerEnterpriseId, Guid.NewGuid(), supervisor.Id, Guid.NewGuid(),
                 "CAIXA-02", Guid.NewGuid(), RbacPermissions.Pdv.VoidItem,
-                succeeded: false, occurredAt: DateTime.UtcNow));
+                EnumPdvApprovalOutcome.PinRefused, occurredAt: DateTime.UtcNow));
+
+            _failedOverrides.Add(PdvOverrideAudit.Record(
+                _callerEnterpriseId, Guid.NewGuid(), supervisor.Id, Guid.NewGuid(),
+                "CAIXA-02", Guid.NewGuid(), RbacPermissions.Pdv.VoidItem,
+                EnumPdvApprovalOutcome.Unverified, occurredAt: DateTime.UtcNow));
 
             var dto = await Read(controller);
 
@@ -282,8 +288,8 @@ namespace EvangelionERPV2.Test.Security
                 enterpriseRepository.Object,
                 new Mock<INFeService<NFeDocument>>().Object,
                 FiscalSettings(),
-                new PasswordLoginService(userRepository.Object),
-                new TokenService(new Mock<IRepository<RefreshToken>>(MockBehavior.Strict).Object, configuration),
+                new PasswordLoginService(userRepository.Object, new InMemoryAttemptLimiter()),
+                new TokenService(new Mock<IRepository<RefreshToken>>(MockBehavior.Strict).Object, new Mock<IRepository<User>>().Object, configuration),
                 evaluator)
             {
                 ControllerContext = new ControllerContext

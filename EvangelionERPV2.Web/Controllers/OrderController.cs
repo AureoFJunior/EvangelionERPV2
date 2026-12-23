@@ -199,6 +199,7 @@ namespace EvangelionERPV2.Web.Controllers
                     return Unauthorized();
 
                 var order = MapCreateRequestToOrder(request, enterpriseId, userId);
+                await _orderService.AssertCatalogPricesAsync(order, await BelowCatalogApproverAsync(userId));
                 await _orderService.InsertOrderInQueue(order);
                 return Ok("Order enqueued successfully");
             }
@@ -236,7 +237,8 @@ namespace EvangelionERPV2.Web.Controllers
                     return Unauthorized();
 
                 var order = MapCreateRequestToOrder(request, enterpriseId, userId);
-                await _orderService.CreateAsync(order, await CanOverrideCreditLimitAsync());
+                await _orderService.CreateAsync(order, await CanOverrideCreditLimitAsync(),
+                    belowCatalogApproverId: await BelowCatalogApproverAsync(userId));
                 return Ok("Order created successfully");
             }
             catch (InsertDatabaseException ex)
@@ -288,7 +290,8 @@ namespace EvangelionERPV2.Web.Controllers
                 };
 
                 var order = MapCreateRequestToOrder(createRequest, request.EnterpriseId, request.UserId);
-                await _orderService.CreateAsync(order, messageId: request.MessageId);
+                var belowCatalogApprover = request.BelowCatalogApprovedByUserId == request.UserId ? request.BelowCatalogApprovedByUserId : null;
+                await _orderService.CreateAsync(order, messageId: request.MessageId, belowCatalogApproverId: belowCatalogApprover);
                 return Ok("Order created successfully");
             }
             catch (DuplicateMessageException ex)
@@ -439,6 +442,9 @@ namespace EvangelionERPV2.Web.Controllers
 
             return result.Succeeded;
         }
+
+        private async Task<Guid?> BelowCatalogApproverAsync(Guid? userId) =>
+            (await _authorizationService.AuthorizeAsync(User, RbacPolicies.Orders.OverridePrice)).Succeeded ? userId : null;
 
         private bool TryGetEnterpriseId(out Guid enterpriseId)
         {

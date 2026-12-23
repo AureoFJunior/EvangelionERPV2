@@ -10,11 +10,17 @@ namespace EvangelionERPV2.Web.Security
         public const string ClaimType = Shared.Security.MachineClaims.TokenScope;
         public const string ClaimValue = "pdv";
 
+        /// <summary><see cref="Shared.Entities.PdvTerminal"/> id the token was issued to.</summary>
+        public const string TerminalClaimType = "pdv_terminal";
+
         /// <summary>Prefix every permission a till may exercise shares. See <c>RbacPermissions.Pdv</c>.</summary>
         public const string PermissionPrefix = "pdv.";
 
         public static bool IsPdvScoped(ClaimsPrincipal? user) =>
             user?.HasClaim(ClaimType, ClaimValue) == true;
+
+        public static Guid? TerminalRowId(ClaimsPrincipal? user) =>
+            IsPdvScoped(user) && Guid.TryParse(user!.FindFirst(TerminalClaimType)?.Value, out var id) ? id : null;
 
         /// <summary>
         /// The <c>pdv.*</c> subset of a role's grants — what a till is told it may do, and the only

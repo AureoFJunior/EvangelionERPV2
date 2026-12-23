@@ -188,8 +188,12 @@ namespace EvangelionERPV2.Web.Controllers
                 var allowOverride = (await _authorizationService.AuthorizeAsync(
                     User, RbacPolicies.Customers.CreditOverride)).Succeeded;
 
+                var mayGoBelowCatalog = (await _authorizationService.AuthorizeAsync(
+                    User, RbacPolicies.Orders.OverridePrice)).Succeeded;
+
                 var quote = await _quoteService.ConvertAsync(
-                    id, enterpriseId, request ?? new ConvertQuoteRequestDTO(), allowOverride, HttpContext.RequestAborted);
+                    id, enterpriseId, request ?? new ConvertQuoteRequestDTO(), allowOverride, HttpContext.RequestAborted,
+                    mayGoBelowCatalog ? TryGetUserId() : null);
 
                 return Ok(ToDto(quote));
             }
@@ -294,6 +298,12 @@ namespace EvangelionERPV2.Web.Controllers
             return allowed.Contains(message, StringComparer.OrdinalIgnoreCase)
                 ? message
                 : "An internal error occurred. Please try again later.";
+        }
+
+        private Guid? TryGetUserId()
+        {
+            var claimValue = User.FindFirst(ClaimTypes.Sid)?.Value ?? User.FindFirst("uid")?.Value;
+            return Guid.TryParse(claimValue, out var userId) && userId != Guid.Empty ? userId : null;
         }
 
         private bool TryGetEnterpriseId(out Guid enterpriseId)

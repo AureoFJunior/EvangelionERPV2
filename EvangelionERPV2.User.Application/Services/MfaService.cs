@@ -391,6 +391,7 @@ namespace EvangelionERPV2.UserModule.Application.Services
             }
 
             await _users.CommitAsync();
+            await _users.RaiseTokenVersionAsync(user.Id);
         }
 
         private void Audit(User user, Guid? actorId, params (string Field, object? Old, object? New)[] changes) =>

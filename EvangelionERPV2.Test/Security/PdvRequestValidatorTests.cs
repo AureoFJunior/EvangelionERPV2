@@ -493,7 +493,6 @@ namespace EvangelionERPV2.Test.Security
                 TerminalId = "caixa-01",
                 ClientSaleId = Guid.Empty,
                 Permission = "pdv.discount",
-                Succeeded = false,
                 OccurredAt = DateTime.UtcNow
             });
 

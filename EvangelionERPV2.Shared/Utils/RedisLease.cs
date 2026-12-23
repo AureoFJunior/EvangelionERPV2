@@ -39,15 +39,19 @@ namespace EvangelionERPV2.Shared.Utils
 
         public RedisLease(AWSKMSKeyProvider kmsProvider, IConfiguration configuration)
         {
-            _connection = new Lazy<IConnectionMultiplexer>(() =>
+            _connection = Connect(kmsProvider, configuration);
+        }
+
+        /// <summary>A failed first use is tried again on the next one, not remembered.</summary>
+        internal static Lazy<IConnectionMultiplexer> Connect(AWSKMSKeyProvider kmsProvider, IConfiguration configuration) =>
+            new(() =>
             {
                 var options = ConfigurationOptions.Parse(
                     kmsProvider.GetKMSKey(configuration.GetSection("RedisSettings")["ConnectionString"] ?? string.Empty));
 
                 options.AbortOnConnectFail = false;
                 return ConnectionMultiplexer.Connect(options);
-            });
-        }
+            }, LazyThreadSafetyMode.PublicationOnly);
 
         public async Task<string?> TryAcquireAsync(string key, TimeSpan timeToLive)
         {

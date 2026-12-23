@@ -104,8 +104,43 @@ namespace EvangelionERPV2.Shared.DTOs
         public decimal DiscountAmount { get; set; }
         public decimal SurchargeAmount { get; set; }
 
+        /// <summary>True when the till had no connection while the sale was rung. Only an enrolled till's token may claim it.</summary>
+        public bool SoldOffline { get; set; }
+
+        /// <summary>The supervisor approval for a discount above the cashier limit.</summary>
+        public PdvDiscountApprovalRequestDTO? DiscountApproval { get; set; }
+
         public IEnumerable<PdvSaleItemRequestDTO> Items { get; set; } = [];
         public IEnumerable<PdvSalePaymentRequestDTO> Payments { get; set; } = [];
+    }
+
+    /// <summary>
+    /// Names the approval a discount relies on. <see cref="Proof"/> is only needed when the approval
+    /// was given offline and the server has not seen it yet.
+    /// </summary>
+    public sealed class PdvDiscountApprovalRequestDTO
+    {
+        public Guid ApprovalId { get; set; }
+        public Guid SupervisorUserId { get; set; }
+        public DateTime OccurredAt { get; set; }
+        public decimal ApprovedGross { get; set; }
+        public string? Proof { get; set; }
+    }
+
+    /// <summary>A supervisor typing their PIN at an online till, for one action on one sale.</summary>
+    public sealed class ApproveOverrideRequestDTO
+    {
+        /// <summary>Minted by the till, new for every attempt.</summary>
+        public Guid ApprovalId { get; set; }
+
+        public Guid SupervisorUserId { get; set; }
+        public string Pin { get; set; } = string.Empty;
+        public string Permission { get; set; } = string.Empty;
+        public Guid ClientSaleId { get; set; }
+        public decimal Amount { get; set; }
+
+        /// <summary>The basket's gross at catalog or charged price, whichever is higher, line by line.</summary>
+        public decimal ApprovedGross { get; set; }
     }
 
     /// <summary>A batch of sales drained from a terminal's outbox after it came back online.</summary>
@@ -153,7 +188,11 @@ namespace EvangelionERPV2.Shared.DTOs
         public Guid ClientSaleId { get; set; }
 
         public string Permission { get; set; } = string.Empty;
-        public bool Succeeded { get; set; }
+        public decimal Amount { get; set; }
+        public decimal ApprovedGross { get; set; }
+
+        /// <summary>The offline approval, encrypted to the server's approval key. Without it the override is stored as unverified.</summary>
+        public string? Proof { get; set; }
 
         /// <summary>When it happened, per the terminal clock, in UTC.</summary>
         public DateTime OccurredAt { get; set; }

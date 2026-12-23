@@ -1,6 +1,6 @@
+using EvangelionERPV2.Shared.DI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Configuration;
-using Microsoft.EntityFrameworkCore;
 using Serilog;
 using EvangelionERPV2.Shared.Configs;
 using EvangelionERPV2.Shared.Utils;
@@ -35,19 +35,7 @@ namespace EvangelionERPV2.UserModule.Application.DI
                 services.AddLogging();
 
                 #region DataBase
-                services.AddDbContextPool<AppDbContext>((serviceProvider, options) =>
-                {
-                    var kmsProvider = serviceProvider.GetRequiredService<AWSKMSKeyProvider>();
-                    var connectionString = kmsProvider.GetKMSKey(configuration.GetConnectionString("DefaultConnection") ?? string.Empty);
-
-                    options.UseSqlServer(connectionString, sqlServerOptionsAction: sqlOptions =>
-                    {
-                        sqlOptions.EnableRetryOnFailure(
-                            maxRetryCount: 3,
-                            maxRetryDelay: TimeSpan.FromSeconds(10),
-                            errorNumbersToAdd: null);
-                    });
-                });
+                services.AddAppDbContext(configuration);
 
                 #endregion
 

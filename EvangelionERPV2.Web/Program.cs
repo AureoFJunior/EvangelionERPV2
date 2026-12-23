@@ -133,7 +133,7 @@ try
 
     app.UseRouting();
 
-    app.UseIpRateLimiting();
+    app.UseMiddleware<EndpointIpRateLimitMiddleware>();
 
     app.UseRequestTimeouts();
     app.UseRateLimiter();
@@ -148,7 +148,7 @@ try
 
     app.MapMetrics("/metrics").RequireAuthorization(RbacPolicies.Metrics.Read);
 
-    new KestrelMetricServer(port: 9101).Start();
+    await MetricsServer.StartAsync(app.Configuration);
     app.MapHub<OrderHub>("/orderHub", options =>
     {
         options.Transports =
@@ -369,6 +369,7 @@ static void SetupRequestLimits(WebApplicationBuilder builder)
 
     builder.WebHost.ConfigureKestrel(options =>
     {
+        options.AddServerHeader = false;
         options.Limits.MaxRequestBodySize = maxRequestBodySizeBytes;
     });
 
@@ -487,6 +488,8 @@ static void ConfigureIoC(WebApplicationBuilder builder)
     });
 
     builder.Services.AddScoped<PasswordLoginService>();
+    builder.Services.AddSingleton<PdvApprovalKey>();
+    builder.Services.AddScoped<PdvApprovalService>();
 }
 
 static void SetupCors(WebApplicationBuilder builder)

@@ -187,8 +187,8 @@ namespace EvangelionERPV2.Test.Security
             bool? forwarded = null;
 
             _service.Setup(s => s.ConvertAsync(
-                    quote.Id, _enterpriseId, It.IsAny<ConvertQuoteRequestDTO>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
-                .Callback((Guid _, Guid _, ConvertQuoteRequestDTO _, bool allowOverride, CancellationToken _) =>
+                    quote.Id, _enterpriseId, It.IsAny<ConvertQuoteRequestDTO>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<Guid?>()))
+                .Callback((Guid _, Guid _, ConvertQuoteRequestDTO _, bool allowOverride, CancellationToken _, Guid? _) =>
                     forwarded = allowOverride)
                 .ReturnsAsync(quote);
 
@@ -196,12 +196,42 @@ namespace EvangelionERPV2.Test.Security
             Assert.Equal(canOverride, forwarded);
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ConvertQuote_NamesTheCallerAsBelowCatalogApprover_OnlyWithThePriceOverride(bool mayOverridePrice)
+        {
+            var quote = NewQuote();
+            var userId = Guid.NewGuid();
+            Guid? approver = Guid.Empty;
+
+            var authorization = new Mock<IAuthorizationService>();
+            authorization
+                .Setup(a => a.AuthorizeAsync(
+                    It.IsAny<System.Security.Claims.ClaimsPrincipal>(), It.IsAny<object?>(), It.IsAny<string>()))
+                .ReturnsAsync(AuthorizationResult.Success());
+            authorization
+                .Setup(a => a.AuthorizeAsync(
+                    It.IsAny<System.Security.Claims.ClaimsPrincipal>(), It.IsAny<object?>(), EvangelionERPV2.Web.Security.RbacPolicies.Orders.OverridePrice))
+                .ReturnsAsync(mayOverridePrice ? AuthorizationResult.Success() : AuthorizationResult.Failed());
+
+            _service.Setup(s => s.ConvertAsync(
+                    quote.Id, _enterpriseId, It.IsAny<ConvertQuoteRequestDTO>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<Guid?>()))
+                .Callback((Guid _, Guid _, ConvertQuoteRequestDTO _, bool _, CancellationToken _, Guid? id) => approver = id)
+                .ReturnsAsync(quote);
+
+            var controller = new QuoteController(_service.Object, authorization.Object).WithTenant(_enterpriseId, userId);
+
+            Assert.IsType<OkObjectResult>(await controller.ConvertQuote(quote.Id, null));
+            Assert.Equal(mayOverridePrice ? userId : null, approver);
+        }
+
         [Fact]
         public async Task ConvertQuote_WhenTheCreditLimitRefuses_AnswersBadRequest()
         {
             var id = Guid.NewGuid();
             _service.Setup(s => s.ConvertAsync(
-                    id, _enterpriseId, It.IsAny<ConvertQuoteRequestDTO>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+                    id, _enterpriseId, It.IsAny<ConvertQuoteRequestDTO>(), It.IsAny<bool>(), It.IsAny<CancellationToken>(), It.IsAny<Guid?>()))
                 .ThrowsAsync(new InsertDatabaseException("Customer credit limit exceeded."));
 
             Assert.IsType<BadRequestObjectResult>(await Controller().ConvertQuote(id, new ConvertQuoteRequestDTO()));

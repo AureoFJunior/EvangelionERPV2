@@ -80,7 +80,7 @@ namespace EvangelionERPV2.Test.Security
                 ["Frontend:BaseUrl"] = "https://app.evangelionerp.com/reset"
             }).Build();
             var kmsProvider = new AWSKMSKeyProvider(new Mock<IAmazonSecretsManager>(MockBehavior.Strict).Object, configuration);
-            var tokenService = new TokenService(new Mock<IRepository<RefreshToken>>(MockBehavior.Strict).Object, configuration);
+            var tokenService = new TokenService(new Mock<IRepository<RefreshToken>>(MockBehavior.Strict).Object, new Mock<IRepository<User>>().Object, configuration);
             var emailService = new Mock<IEmailService<EmailStructure>>(MockBehavior.Strict);
 
             var controller = new UserController(
@@ -92,7 +92,7 @@ namespace EvangelionERPV2.Test.Security
                 tokenService,
                 emailService.Object,
                 new RecaptchaVerifier(new HttpClient(), configuration, kmsProvider),
-                new PasswordLoginService(userRepository.Object),
+                new PasswordLoginService(userRepository.Object, new InMemoryAttemptLimiter()),
                 null!, null!)
             {
                 ControllerContext = new ControllerContext

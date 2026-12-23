@@ -1,6 +1,7 @@
 using System.Linq.Expressions;
 using EvangelionERPV2.BillsModule.Application.Interface;
 using EvangelionERPV2.BillsModule.Application.Services;
+using EvangelionERPV2.Shared.Auditing;
 using EvangelionERPV2.Shared.Entities;
 using EvangelionERPV2.Shared.Enums;
 using EvangelionERPV2.Shared.Exceptions;
@@ -570,7 +571,7 @@ namespace EvangelionERPV2.BillsModule.Test
                 });
 
             var drawdown = new VacationProvisionDrawdownService(
-                accrualRepo.Object, billRepo.Object, detailRepo.Object);
+                accrualRepo.Object, billRepo.Object, detailRepo.Object, Mock.Of<IRepository<Enterprise>>(), Mock.Of<IAuditTrailWriter>());
 
             var sut = new VacationPayService(
                 accrualRepo.Object,

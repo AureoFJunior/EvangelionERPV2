@@ -109,12 +109,34 @@ namespace EvangelionERPV2.UserModule.Application.Services
                 .ExecuteUpdateAsync(set => set
                     .SetProperty(user => user.Password, newPasswordHash)
                     .SetProperty(user => user.MustChangePassword, false)
+                    .SetProperty(user => user.TokenVersion, user => user.TokenVersion + 1)
                     .SetProperty(user => user.IsLogged, (short?)1)
                     .SetProperty(user => user.UpdatedAt, now));
 
             return updated == 1
                 ? await _appDbContext.User.IgnoreQueryFilters().AsNoTracking().FirstOrDefaultAsync(user => user.Id == userId)
                 : null;
+        }
+
+        public async Task RevokeTokensAsync(Guid userId, bool includeRefreshTokens)
+        {
+            if (_appDbContext == null)
+                return;
+
+            var now = DateTime.UtcNow;
+            await _appDbContext.User.IgnoreQueryFilters()
+                .Where(user => user.Id == userId)
+                .ExecuteUpdateAsync(set => set.SetProperty(user => user.TokenVersion, user => user.TokenVersion + 1));
+
+            if (includeRefreshTokens)
+            {
+                await _appDbContext.RefreshToken.IgnoreQueryFilters()
+                    .Where(token => token.UserId == userId && token.IsActive == true)
+                    .ExecuteUpdateAsync(set => set
+                        .SetProperty(token => token.IsActive, false)
+                        .SetProperty(token => token.RevokedAt, now)
+                        .SetProperty(token => token.UpdatedAt, now));
+            }
         }
 
         private User Update(User user, bool clearProfilePicture)
@@ -506,6 +528,7 @@ namespace EvangelionERPV2.UserModule.Application.Services
                 }
 
                 await _userRepository.CommitAsync();
+                await RevokeTokensAsync(user.Id, includeRefreshTokens: false);
             });
         }
 
@@ -683,9 +706,10 @@ namespace EvangelionERPV2.UserModule.Application.Services
 
         private async Task RegisterPasswordResetFailedAttemptAsync(PasswordResetToken tokenEntity, DateTime now)
         {
+            var failedAttempts = tokenEntity.FailedAttempts + 1;
             await _passwordResetTokenRepository.ExecuteInTransactionAsync(async () =>
             {
-                tokenEntity.FailedAttempts += 1;
+                tokenEntity.FailedAttempts = failedAttempts;
                 tokenEntity.UpdatedAt = now;
 
                 if (tokenEntity.FailedAttempts >= PasswordResetMaxFailedAttempts)

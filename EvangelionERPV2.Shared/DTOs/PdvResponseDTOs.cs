@@ -46,7 +46,13 @@ namespace EvangelionERPV2.Shared.DTOs
         public Guid SupervisorUserId { get; set; }
         public Guid OperatorUserId { get; set; }
         public string Permission { get; set; } = string.Empty;
+        public decimal Amount { get; set; }
+
+        /// <summary>True only when the server itself verified the supervisor's approval.</summary>
         public bool Succeeded { get; set; }
+
+        /// <summary><see cref="Enums.EnumPdvApprovalOutcome"/>.</summary>
+        public int Outcome { get; set; }
         public DateTime OccurredAt { get; set; }
     }
 
@@ -138,6 +144,47 @@ namespace EvangelionERPV2.Shared.DTOs
         /// A rejected sale is final: the terminal must stop retrying and raise it with a human.
         /// </summary>
         public string? RejectReason { get; set; }
+
+        /// <summary>
+        /// Set when the sale was refused before anything was recorded, so the terminal may correct it
+        /// and send the same sale again. See <see cref="DiscountApprovalRequired"/>.
+        /// </summary>
+        public string? RejectCode { get; set; }
+
+        public const string DiscountApprovalRequired = "DISCOUNT_APPROVAL_REQUIRED";
+    }
+
+    /// <summary>One line of a sale that needs review: what the catalog said and what was charged.</summary>
+    public sealed class PdvReviewLineDTO
+    {
+        public Guid ProductId { get; set; }
+        public decimal Quantity { get; set; }
+        public decimal CatalogPrice { get; set; }
+        public decimal ChargedPrice { get; set; }
+        public bool IsWeighed { get; set; }
+    }
+
+    /// <summary>An offline sale discounted above the cashier limit without a verified approval.</summary>
+    public sealed class PdvSaleReviewDTO
+    {
+        public Guid ClientSaleId { get; set; }
+        public Guid? OrderId { get; set; }
+        public string TerminalId { get; set; } = string.Empty;
+        public Guid OperatorUserId { get; set; }
+        public DateTime SoldAt { get; set; }
+        public decimal DeclaredDiscount { get; set; }
+
+        /// <summary>What the lines were charged below the catalog when the sale reached the server.</summary>
+        public decimal CatalogDifference { get; set; }
+
+        public IReadOnlyList<PdvReviewLineDTO> Lines { get; set; } = [];
+    }
+
+    /// <summary>The server's answer to a supervisor PIN typed at an online till.</summary>
+    public sealed class ApproveOverrideResponseDTO
+    {
+        public Guid ApprovalId { get; set; }
+        public bool Approved { get; set; }
     }
 
     public sealed class PdvSaleSyncBatchResultDTO
@@ -229,14 +276,12 @@ namespace EvangelionERPV2.Shared.DTOs
     }
 
     /// <summary>
-    /// One supervisor a till may ask to authorise an override, and the verifier it checks the PIN
-    /// against.
+    /// One supervisor a till may ask to authorise an override.
     /// </summary>
     public sealed class SupervisorVerifierDTO
     {
         public Guid UserId { get; set; }
         public string DisplayName { get; set; } = string.Empty;
-        public string PinVerifier { get; set; } = string.Empty;
         public IReadOnlyList<string> Permissions { get; set; } = [];
     }
 
@@ -266,6 +311,15 @@ namespace EvangelionERPV2.Shared.DTOs
         /// Whether a sale rung at this shop's tills gets an NFC-e.
         /// </summary>
         public bool NFCeEnabled { get; set; }
+
+        /// <summary>Largest discount an operator may give without a supervisor, as a percentage of the sale.</summary>
+        public decimal CashierDiscountLimitPercent { get; set; }
+
+        /// <summary>
+        /// Base64 SubjectPublicKeyInfo of the RSA key an offline approval is encrypted to
+        /// (RSA-OAEP-SHA256). Null when offline approvals cannot be verified here.
+        /// </summary>
+        public string? ApprovalPublicKey { get; set; }
     }
 
     /// <summary>
@@ -282,11 +336,8 @@ namespace EvangelionERPV2.Shared.DTOs
         public string DisplayName { get; set; } = string.Empty;
         public IReadOnlyList<string> Permissions { get; set; } = [];
 
-        /// <summary>
-        /// Null for everyone who cannot authorise an override. Only a supervisor's verifier travels
-        /// to a shop floor; a cashier is listed so the till knows what to grey out, nothing more.
-        /// </summary>
-        public string? PinVerifier { get; set; }
+        /// <summary>Whether this person may be asked to approve at the till: supervisor tier, with a PIN set.</summary>
+        public bool CanApprove { get; set; }
     }
 
     /// <summary>What the ERP recorded for an override, and whether it had already been told.</summary>

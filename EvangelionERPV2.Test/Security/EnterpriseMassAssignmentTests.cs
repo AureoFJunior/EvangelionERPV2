@@ -22,6 +22,32 @@ namespace EvangelionERPV2.Test.Security
     {
         private const decimal StoredBalance = 4321.99m;
 
+        [Theory]
+        [InlineData(12.5, true)]
+        [InlineData(-1, false)]
+        [InlineData(100.01, false)]
+        public async Task SetPdvDiscountLimit_ChangesOnlyTheCallersShop(double percent, bool isAccepted)
+        {
+            ControllerPolicyTestHelper.AssertActionPolicy<EnterpriseController>(
+                nameof(EnterpriseController.SetPdvDiscountLimit),
+                "rbac:" + EvangelionERPV2.Web.Security.RbacPermissions.Enterprise.SetTillDiscountLimit);
+
+            var context = new EnterpriseControllerContext();
+
+            var result = await context.Controller.SetPdvDiscountLimit(new SetPdvDiscountLimitRequestDTO { Percent = (decimal)percent });
+
+            if (!isAccepted)
+            {
+                Assert.IsType<BadRequestObjectResult>(result);
+                Assert.Null(context.Updated);
+                return;
+            }
+
+            Assert.IsType<OkObjectResult>(result);
+            Assert.Equal(context.EnterpriseId, context.Updated!.Id);
+            Assert.Equal((decimal)percent, context.Updated.PdvCashierDiscountLimitPercent);
+        }
+
         [Fact]
         public async Task UpdateEnterprise_CannotMoveCurrentBalance()
         {

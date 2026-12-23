@@ -116,10 +116,10 @@ namespace EvangelionERPV2.Test.Security
                 new Mock<IMapper>().Object,
                 configuration,
                 kmsProvider,
-                new TokenService(_refreshTokens.Object, configuration),
+                new TokenService(_refreshTokens.Object, new Mock<IRepository<User>>().Object, configuration),
                 new Mock<IEmailService<EmailStructure>>().Object,
                 new RecaptchaVerifier(new HttpClient(), configuration, kmsProvider),
-                new PasswordLoginService(users.Object),
+                new PasswordLoginService(users.Object, new InMemoryAttemptLimiter()),
                 mfa, null!)
             {
                 ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext { RequestServices = _services, User = principal } }

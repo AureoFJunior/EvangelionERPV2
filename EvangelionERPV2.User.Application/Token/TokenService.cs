@@ -24,11 +24,14 @@ namespace EvangelionERPV2.UserModule.Application.Token
         private static readonly TimeSpan RefreshTokenCleanupInterval = TimeSpan.FromMinutes(10);
         private static long _lastRefreshTokenCleanupTicks;
         private readonly IRepository<RefreshToken> _refreshTokenRepository;
+        private readonly IRepository<User> _userRepository;
         private readonly IConfiguration _configuration;
 
-        public TokenService(IRepository<RefreshToken> refreshTokenRepository, IConfiguration configuration)
+        public TokenService(
+            IRepository<RefreshToken> refreshTokenRepository, IRepository<User> userRepository, IConfiguration configuration)
         {
             _refreshTokenRepository = refreshTokenRepository;
+            _userRepository = userRepository;
             _configuration = configuration;
         }
 
@@ -49,6 +52,7 @@ namespace EvangelionERPV2.UserModule.Application.Token
                 new Claim(ClaimTypes.Sid, userId),
                 new Claim("uid", userId),
                 new Claim(ClaimTypes.GroupSid, user?.EnterpriseId?.ToString() ?? string.Empty),
+                new Claim(MachineClaims.TokenVersion, user!.TokenVersion.ToString()),
                 new Claim(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString("N"))
             };
 
@@ -214,7 +218,7 @@ namespace EvangelionERPV2.UserModule.Application.Token
         /// <summary>
         /// Spends <paramref name="refreshToken"/> and issues its replacement, or returns null when it is
         /// unknown, expired or already spent. A rotated token that comes back means someone kept a copy,
-        /// so every active token of that user is revoked too; a token revoked because the user signed in
+        /// so every token of that user, access tokens included, is revoked too; a token revoked because the user signed in
         /// elsewhere only fails.
         /// </summary>
         public async Task<RefreshRotation?> RotateRefreshTokenAsync(string? refreshToken)
@@ -231,6 +235,8 @@ namespace EvangelionERPV2.UserModule.Application.Token
             {
                 await _refreshTokenRepository.ExecuteInTransactionAsync(async () =>
                 {
+                    rotation = null;
+                    insertedToken = null;
                     var token = (await _refreshTokenRepository.GetAllAsyncByFilter(
                         descending: false,
                         pageNumber: 1,
@@ -307,6 +313,8 @@ namespace EvangelionERPV2.UserModule.Application.Token
 
             if (active.Count > 0)
                 await _refreshTokenRepository.CommitAsync();
+
+            await _userRepository.RaiseTokenVersionAsync(userId);
         }
 
         public async Task RevokeRefreshTokenAsync(Guid userId, string refreshToken)

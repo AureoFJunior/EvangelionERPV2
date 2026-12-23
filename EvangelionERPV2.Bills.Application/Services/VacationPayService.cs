@@ -38,35 +38,36 @@ namespace EvangelionERPV2.BillsModule.Application.Services
 
         public async Task<IEnumerable<VacationPayDTO>> GenerateAsync(Guid enterpriseId, Guid accrualId)
         {
-            var (accrual, employee) = await LoadAsync(enterpriseId, accrualId);
-
-            var stretches = await ScheduledStretchesAsync(accrual);
-            if (stretches.Count == 0)
-                throw new InsertDatabaseException("No férias have been scheduled against this período aquisitivo yet.");
-
-            var existingBills = await ExistingBillsAsync(enterpriseId, accrualId);
-
-            var settledDays = existingBills.Sum(bill => SettledAbonoDaysOn(bill, accrual, employee, stretches));
-            var abonoDays = Math.Max(0, accrual.SoldDays - settledDays);
-
-            var pending = new List<(EmployeeAbsence Stretch, int SoldDays, VacationPayAmounts Amounts)>();
-
-            foreach (var stretch in stretches)
-            {
-                var dueDate = VacationPay.DueDateFor(stretch.StartDate);
-                if (existingBills.Any(x => x.DueDate.Date == dueDate))
-                    continue;
-
-                var soldDays = pending.Count == 0 ? abonoDays : 0;
-                pending.Add((stretch, soldDays, VacationPay.For(
-                    employee.Salary!.Value, DaysOf(stretch), soldDays, stretch.StartDate)));
-            }
-
-            if (pending.Count == 0)
-                return await GetAsync(enterpriseId, accrualId);
-
             await _payableBillRepository.ExecuteInTransactionAsync(async () =>
             {
+                await _accrualRepository.LockForUpdateAsync(accrualId);
+                var (accrual, employee) = await LoadAsync(enterpriseId, accrualId);
+
+                var stretches = await ScheduledStretchesAsync(accrual);
+                if (stretches.Count == 0)
+                    throw new InsertDatabaseException("No férias have been scheduled against this período aquisitivo yet.");
+
+                var existingBills = await ExistingBillsAsync(enterpriseId, accrualId);
+
+                var settledDays = existingBills.Sum(bill => SettledAbonoDaysOn(bill, accrual, employee, stretches));
+                var abonoDays = Math.Max(0, accrual.SoldDays - settledDays);
+
+                var pending = new List<(EmployeeAbsence Stretch, int SoldDays, VacationPayAmounts Amounts)>();
+
+                foreach (var stretch in stretches)
+                {
+                    var dueDate = VacationPay.DueDateFor(stretch.StartDate);
+                    if (existingBills.Any(x => x.DueDate.Date == dueDate))
+                        continue;
+
+                    var soldDays = pending.Count == 0 ? abonoDays : 0;
+                    pending.Add((stretch, soldDays, VacationPay.For(
+                        employee.Salary!.Value, DaysOf(stretch), soldDays, stretch.StartDate)));
+                }
+
+                if (pending.Count == 0)
+                    return;
+
                 foreach (var (stretch, soldDays, amounts) in pending)
                 {
                     await _payableBillService.CreateAsync(new PayableBill

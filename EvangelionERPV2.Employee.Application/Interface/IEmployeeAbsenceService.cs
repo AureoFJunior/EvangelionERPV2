@@ -4,19 +4,15 @@ namespace EvangelionERPV2.EmployeeModule.Application.Interface
 {
     public interface IEmployeeAbsenceService<TEntity> where TEntity : class
     {
-        #region Sync
-        public TEntity Delete(Guid id);
+        public Task<TEntity> DeleteAsync(Guid id);
 
         /// <param name="plainCid">
         /// A newly supplied diagnosis code in the clear, or null to keep whatever is stored.
         /// The service is the only place that encrypts it.
         /// </param>
-        public TEntity Update(EmployeeAbsence absence, string? plainCid = null);
-        #endregion
+        public Task<TEntity> UpdateAsync(EmployeeAbsence absence, string? plainCid = null);
 
-        #region Async
         /// <param name="plainCid">A diagnosis code in the clear, encrypted before it is persisted.</param>
         public Task<TEntity> CreateAsync(EmployeeAbsence absence, string? plainCid = null);
-        #endregion
     }
 }

@@ -116,6 +116,7 @@ namespace EvangelionERPV2.Web.Security
             RbacPermissions.Bills.Reissue,
 
             RbacPermissions.Enterprise.ReadSelf,
+            RbacPermissions.Enterprise.SetTillDiscountLimit,
 
             RbacPermissions.Employees.Read,
             RbacPermissions.Employees.Create,
@@ -145,6 +146,7 @@ namespace EvangelionERPV2.Web.Security
             RbacPermissions.Opportunities.Recompute,
 
             RbacPermissions.Orders.Delete,
+            RbacPermissions.Orders.OverridePrice,
 
             RbacPermissions.Storefront.Manage,
         ];

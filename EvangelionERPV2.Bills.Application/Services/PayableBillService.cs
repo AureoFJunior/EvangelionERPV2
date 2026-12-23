@@ -21,6 +21,8 @@ namespace EvangelionERPV2.BillsModule.Application.Services
         private readonly IRepository<Enterprise> _enterpriseRepository;
         private readonly IRepository<StockMovement> _stockMovementRepository;
         private readonly IProductService<Product> _productService;
+        private readonly IRepository<EmployeeVacationAccrual> _accrualRepository;
+        private readonly VacationProvisionDrawdownService _drawdownService;
         private readonly AppDbContext? _appDbContext;
 
         public PayableBillService(
@@ -30,6 +32,8 @@ namespace EvangelionERPV2.BillsModule.Application.Services
             IRepository<Enterprise> enterpriseRepository,
             IRepository<StockMovement> stockMovementRepository,
             IProductService<Product> productService,
+            IRepository<EmployeeVacationAccrual> accrualRepository,
+            VacationProvisionDrawdownService drawdownService,
             AppDbContext? appDbContext = null)
         {
             _payableBillRepository = payableBillRepository;
@@ -38,6 +42,8 @@ namespace EvangelionERPV2.BillsModule.Application.Services
             _enterpriseRepository = enterpriseRepository;
             _stockMovementRepository = stockMovementRepository;
             _productService = productService;
+            _accrualRepository = accrualRepository;
+            _drawdownService = drawdownService;
             _appDbContext = appDbContext;
         }
 
@@ -177,9 +183,7 @@ namespace EvangelionERPV2.BillsModule.Application.Services
 
             await ExecuteInTransactionAsync(async () =>
             {
-                var existing = await _payableBillRepository.GetByIdAsync(payableBill.Id);
-                if (existing == null || existing.EnterpriseId != enterpriseId || existing.IsActive != true)
-                    throw new NotFoundDatabaseException($"{nameof(PayableBill)} was not found in database.");
+                var existing = await LoadForChangeAsync(payableBill.Id, enterpriseId);
 
                 if (existing.RefundedAt.HasValue)
                     throw new InsertDatabaseException("Payable bill is refunded and cannot be edited.");
@@ -251,9 +255,7 @@ namespace EvangelionERPV2.BillsModule.Application.Services
 
             await ExecuteInTransactionAsync(async () =>
             {
-                var existing = await _payableBillRepository.GetByIdAsync(id);
-                if (existing == null || existing.EnterpriseId != enterpriseId || existing.IsActive != true)
-                    throw new NotFoundDatabaseException($"{nameof(PayableBill)} was not found in database.");
+                var existing = await LoadForChangeAsync(id, enterpriseId);
 
                 if (existing.RefundedAt.HasValue)
                     throw new InsertDatabaseException("Refunded payable bills cannot receive products.");
@@ -320,9 +322,7 @@ namespace EvangelionERPV2.BillsModule.Application.Services
 
             await ExecuteInTransactionAsync(async () =>
             {
-                var existing = await _payableBillRepository.GetByIdAsync(id);
-                if (existing == null || existing.EnterpriseId != enterpriseId || existing.IsActive != true)
-                    throw new NotFoundDatabaseException($"{nameof(PayableBill)} was not found in database.");
+                var existing = await LoadForChangeAsync(id, enterpriseId);
 
                 if (existing.RefundedAt.HasValue)
                     throw new InsertDatabaseException("Payable bill was already refunded.");
@@ -352,7 +352,7 @@ namespace EvangelionERPV2.BillsModule.Application.Services
                         x => x.IsActive == true && x.PayableBillId == id))
                     .ToList();
 
-                if (!items.Any())
+                if (!items.Any() && existing.EmployeeVacationAccrualId == null)
                     throw new InsertDatabaseException("Refund is only allowed when payable bill has product items.");
 
                 if (existing.ProductsReceivedAt.HasValue)
@@ -399,10 +399,11 @@ namespace EvangelionERPV2.BillsModule.Application.Services
                 existing.UpdatedAt = now;
                 _payableBillRepository.Update(existing);
 
+                await _payableBillRepository.CommitAsync();
+                await ReleaseVacationProvisionAsync(existing);
+
                 var newContribution = EnterpriseBalanceContributionHelper.GetPayableRealizedContribution(existing, now.Date);
                 await ApplyEnterpriseBalanceDeltaAsync(existing.EnterpriseId, newContribution - oldContribution);
-
-                await _payableBillRepository.CommitAsync();
                 refundedEntity = existing;
             });
 
@@ -525,9 +526,7 @@ namespace EvangelionERPV2.BillsModule.Application.Services
 
             await ExecuteInTransactionAsync(async () =>
             {
-                var existing = await _payableBillRepository.GetByIdAsync(id);
-                if (existing == null || existing.EnterpriseId != enterpriseId || existing.IsActive != true)
-                    throw new NotFoundDatabaseException($"{nameof(PayableBill)} was not found in database.");
+                var existing = await LoadForChangeAsync(id, enterpriseId);
 
                 await AssertPeriodOpenAsync(enterpriseId, existing.DueDate, "This payable bill");
 
@@ -582,6 +581,7 @@ namespace EvangelionERPV2.BillsModule.Application.Services
 
                 await SoftDeleteAllItemsAsync(existing.Id);
                 await _payableBillRepository.CommitAsync();
+                await ReleaseVacationProvisionAsync(existing);
 
                 await ApplyEnterpriseBalanceDeltaAsync(existing.EnterpriseId, -oldContribution);
                 deletedEntity = existing;
@@ -590,6 +590,31 @@ namespace EvangelionERPV2.BillsModule.Application.Services
             var deleted = await GetByIdAsync(id, enterpriseId);
             return deleted ?? deletedEntity
                 ?? throw new InsertDatabaseException("Payable bill deletion failed.");
+        }
+
+        /// <summary>
+        /// Reads the bill to change. A vacation pay run rewrites every bill of its accrual, so a vacation
+        /// bill is read again once the accrual is locked.
+        /// </summary>
+        private async Task<PayableBill> LoadForChangeAsync(Guid id, Guid enterpriseId)
+        {
+            var bill = Require(await _payableBillRepository.GetByIdAsync(id));
+            if (bill.EmployeeVacationAccrualId is not { } accrualId)
+                return bill;
+
+            await _accrualRepository.LockForUpdateAsync(accrualId);
+            return Require(await _payableBillRepository.GetByIdAsync(id));
+
+            PayableBill Require(PayableBill? found) =>
+                found != null && found.EnterpriseId == enterpriseId && found.IsActive == true
+                    ? found
+                    : throw new NotFoundDatabaseException($"{nameof(PayableBill)} was not found in database.");
+        }
+
+        private async Task ReleaseVacationProvisionAsync(PayableBill removed)
+        {
+            if (removed.EmployeeVacationAccrualId is { } accrualId)
+                await _drawdownService.RecalculateAsync(accrualId);
         }
 
         private async Task ExecuteInTransactionAsync(Func<Task> operation)

@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using Microsoft.EntityFrameworkCore.Query;
 using EvangelionERPV2.Shared.Entities;
 
 namespace EvangelionERPV2.Shared.Repositories
@@ -55,6 +56,16 @@ namespace EvangelionERPV2.Shared.Repositories
         /// held — rows with any other id are untouched. No-op off SQL Server.
         /// </summary>
         Task LockForUpdateAsync(Guid id, CancellationToken cancellation = default);
+
+        /// <summary>
+        /// Updates the matching rows of every tenant in one statement, past the change tracker and
+        /// inside the caller's transaction when there is one.
+        /// </summary>
+        Task<int> ExecuteUpdateAsync(
+            Expression<Func<TEntity, bool>> predicate,
+            Action<UpdateSettersBuilder<TEntity>> setters,
+            CancellationToken cancellation = default);
+
         Task<TEntity> CreateAsync(TEntity entity);
         Task<IEnumerable<TEntity>> CreateRangeAsync(IEnumerable<TEntity> entitys);
         #endregion

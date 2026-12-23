@@ -2,6 +2,7 @@ using System.Security.Claims;
 using EvangelionERPV2.Shared.Entities;
 using EvangelionERPV2.Shared.Exceptions;
 using EvangelionERPV2.Shared.Repositories;
+using EvangelionERPV2.Shared.Security;
 using Microsoft.AspNetCore.Authorization;
 
 namespace EvangelionERPV2.Web.Security
@@ -51,7 +52,8 @@ namespace EvangelionERPV2.Web.Security
                 return;
             }
 
-            if (user == null || user.IsActive != true || user.EnterpriseId != enterpriseId.Value)
+            if (user == null || user.IsActive != true || user.EnterpriseId != enterpriseId.Value
+                || ResolveTokenVersion(context.User!) != user.TokenVersion)
             {
                 context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                 return;
@@ -63,8 +65,36 @@ namespace EvangelionERPV2.Web.Security
                 return;
             }
 
+            if (PdvTokenScope.IsPdvScoped(context.User) && !await IsTerminalEnrolledAsync(context, enterpriseId.Value))
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                return;
+            }
+
             await _next(context);
         }
+
+        private static async Task<bool> IsTerminalEnrolledAsync(HttpContext context, Guid enterpriseId)
+        {
+            if (PdvTokenScope.TerminalRowId(context.User) is not { } terminalId)
+                return false;
+
+            try
+            {
+                var terminal = await context.RequestServices
+                    .GetRequiredService<IRepository<PdvTerminal>>()
+                    .GetByIdAsync(terminalId);
+
+                return terminal != null && !terminal.IsRevoked && terminal.EnterpriseId == enterpriseId;
+            }
+            catch (NotFoundDatabaseException)
+            {
+                return false;
+            }
+        }
+
+        private static int ResolveTokenVersion(ClaimsPrincipal user) =>
+            int.TryParse(user.FindFirst(MachineClaims.TokenVersion)?.Value, out var version) ? version : 0;
 
         private static Guid? ResolveUserId(ClaimsPrincipal user)
         {

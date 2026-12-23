@@ -1,6 +1,6 @@
 # Scrape config for the local stack. Targets are the unpublished :9101 metric servers the API and
-# the workers open (see EvangelionERPV2.Web/Program.cs) - not /metrics on 8080, which is behind RBAC
-# and would need a never-expiring token in this file to be scraped.
+# the workers open when EVA_METRICS_TOKEN is set (EvangelionERPV2.Shared/Utils/MetricsServer.cs) - not
+# /metrics on 8080, which is behind RBAC and would need a user's token.
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
@@ -12,6 +12,8 @@ rule_files:
 
 scrape_configs:
   - job_name: api
+    authorization:
+      credentials_file: /run/metrics/token
     static_configs:
       - targets: ["evangelionerpv2:9101"]
         labels:
@@ -20,6 +22,8 @@ scrape_configs:
   # These stay configured with the `workers` profile off, and Prometheus marks them down. That is
   # the correct reading of "the workers are not running" - not a reason to delete the job.
   - job_name: workers
+    authorization:
+      credentials_file: /run/metrics/token
     static_configs:
       - targets: ["worker_order:9101"]
         labels:

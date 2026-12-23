@@ -39,7 +39,7 @@ namespace EvangelionERPV2.UserModule.Test.User
             var configuration = new ConfigurationBuilder()
                 .AddInMemoryCollection(new Dictionary<string, string?> { ["JwtSettings:RefreshTokenDays"] = "7" })
                 .Build();
-            _service = new TokenService(_repository.Object, configuration);
+            _service = new TokenService(_repository.Object, new Mock<IRepository<EvangelionERPV2.Shared.Entities.User>>().Object, configuration);
         }
 
         private static string Hash(string token) => Convert.ToBase64String(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
@@ -77,6 +77,21 @@ namespace EvangelionERPV2.UserModule.Test.User
             var fresh = Assert.Single(Active);
             Assert.Equal(Hash(rotation.RefreshToken), fresh.TokenHash);
             Assert.True(fresh.ExpiresAt > DateTime.UtcNow.AddDays(6));
+        }
+
+        [Fact]
+        public async Task Rotate_WhenTheUnitIsReplayedAfterItLanded_HandsOutNoTokenForTheRevokedSession()
+        {
+            Issue("old-token");
+            _repository.Setup(r => r.ExecuteInTransactionAsync(It.IsAny<Func<Task>>(), It.IsAny<CancellationToken>()))
+                .Returns(async (Func<Task> op, CancellationToken _) =>
+                {
+                    await op();
+                    await op();
+                });
+
+            Assert.Null(await _service.RotateRefreshTokenAsync("old-token"));
+            Assert.Empty(Active);
         }
 
         [Fact]

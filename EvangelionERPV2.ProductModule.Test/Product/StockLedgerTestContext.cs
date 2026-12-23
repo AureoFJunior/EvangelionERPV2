@@ -1,9 +1,11 @@
+using EvangelionERPV2.TestSupport;
 using EvangelionERPV2.Shared.Auditing;
 using EvangelionERPV2.Shared.Context;
 using EvangelionERPV2.Shared.Entities;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace EvangelionERPV2.ProductModule.Test
 {
@@ -16,6 +18,10 @@ namespace EvangelionERPV2.ProductModule.Test
         private readonly string _connectionString;
         private readonly SqliteConnection _keepAlive;
         private readonly List<AppDbContext> _contexts = [];
+
+        public CommitFaults Commits { get; } = new();
+
+        public FailNextSave Saves { get; } = new();
 
         public StockLedgerTestContext()
         {
@@ -31,6 +37,7 @@ namespace EvangelionERPV2.ProductModule.Test
             CreateTable(schema, typeof(StorefrontCategory));
             CreateTable(schema, typeof(ProductPriceHistory));
             CreateTable(schema, typeof(ProductImage));
+            CreateTable(schema, typeof(ProcessedMessage));
         }
 
         private static void CreateTable(AppDbContext context, Type clrType)
@@ -47,7 +54,8 @@ namespace EvangelionERPV2.ProductModule.Test
         public AppDbContext CreateContext()
         {
             var options = new DbContextOptionsBuilder<AppDbContext>()
-                .UseSqlite(_connectionString)
+                .UseSqlite(_connectionString, sqlite => sqlite.ExecutionStrategy(dependencies => new RetryingTestStrategy(dependencies)))
+                .AddInterceptors(Commits, Saves)
                 .Options;
 
             var context = new AppDbContext(
@@ -81,6 +89,27 @@ namespace EvangelionERPV2.ProductModule.Test
             {
                 return Array.Empty<AuditTrail>();
             }
+        }
+    }
+
+    /// <summary>When armed, fails the next SaveChanges with a transient error, then disarms.</summary>
+    internal sealed class FailNextSave : SaveChangesInterceptor
+    {
+        public bool Armed { get; set; }
+
+        public int Failed { get; private set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(DbContextEventData eventData,
+            InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (Armed)
+            {
+                Armed = false;
+                Failed++;
+                throw new TransientTestException();
+            }
+
+            return ValueTask.FromResult(result);
         }
     }
 }

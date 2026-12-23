@@ -2,7 +2,8 @@ namespace EvangelionERPV2.Shared.Entities
 {
     /// <summary>
     /// One row per queue message that has been fully handled, keyed by the broker's
-    /// <c>MessageId</c>.
+    /// <c>MessageId</c>. <see cref="Context.TransactionUnit"/> also keeps its commit markers here,
+    /// under its own handler name.
     /// </summary>
     public class ProcessedMessage
     {

@@ -5,10 +5,12 @@ using EvangelionERPV2.Shared.Exceptions;
 using EvangelionERPV2.Shared.Repositories;
 using EvangelionERPV2.Shared.Utils;
 using Moq;
+using System.Linq.Expressions;
 using System.Reflection;
 
 namespace EvangelionERPV2.EmployeeModule.Test
 {
+    [Collection(EmployeeServiceTests.EncryptionKeyCollection)]
     public class EmployeeAbsenceServiceTests
     {
         private const string PlainCid = "M54.5";
@@ -94,14 +96,14 @@ namespace EvangelionERPV2.EmployeeModule.Test
         }
 
         [Fact]
-        public void Update_WithoutACid_ShouldKeepTheStoredOne()
+        public async Task Update_WithoutACid_ShouldKeepTheStoredOne()
         {
             EnsureEncryptionKeyInitialized();
             var stored = BuildAbsence(EnumEmployeeAbsenceType.Atestado);
             stored.Cid = SharedFunctions.Encrypt(PlainCid);
             var (sut, _) = BuildSut([stored]);
 
-            var updated = sut.Update(new EmployeeAbsence
+            var updated = await sut.UpdateAsync(new EmployeeAbsence
             {
                 Id = stored.Id,
                 EmployeeId = stored.EmployeeId,
@@ -118,14 +120,14 @@ namespace EvangelionERPV2.EmployeeModule.Test
         }
 
         [Fact]
-        public void Update_ChangingTheTypeAwayFromAtestado_ShouldDropTheStoredCid()
+        public async Task Update_ChangingTheTypeAwayFromAtestado_ShouldDropTheStoredCid()
         {
             EnsureEncryptionKeyInitialized();
             var stored = BuildAbsence(EnumEmployeeAbsenceType.Atestado);
             stored.Cid = SharedFunctions.Encrypt(PlainCid);
             var (sut, _) = BuildSut([stored]);
 
-            var updated = sut.Update(new EmployeeAbsence
+            var updated = await sut.UpdateAsync(new EmployeeAbsence
             {
                 Id = stored.Id,
                 EmployeeId = stored.EmployeeId,
@@ -141,14 +143,56 @@ namespace EvangelionERPV2.EmployeeModule.Test
         }
 
         [Fact]
-        public void Delete_ShouldSoftDelete()
+        public async Task Delete_ShouldSoftDelete()
         {
             var stored = BuildAbsence(EnumEmployeeAbsenceType.Falta);
             var (sut, _) = BuildSut([stored]);
 
-            var deleted = sut.Delete(stored.Id);
+            var deleted = await sut.DeleteAsync(stored.Id);
 
             Assert.False(deleted.IsActive);
+        }
+
+        [Fact]
+        public async Task CreateAsync_RefusingAVacation_LeavesTheLoadedAccrualUntouched()
+        {
+            var today = DateTime.UtcNow.Date;
+            var employee = new Employee { Id = Guid.NewGuid(), HireDate = today.AddMonths(-18), IsActive = true };
+            var accrual = new EmployeeVacationAccrual
+            {
+                Id = Guid.NewGuid(), EmployeeId = employee.Id, IsActive = true, EntitledDays = 30,
+                AcquisitionStart = employee.HireDate, AcquisitionEnd = today.AddMonths(-6).AddDays(-1),
+                ConcessionDeadline = today.AddMonths(6).AddDays(-1), Status = (int)EnumVacationAccrualStatus.Available
+            };
+            var booked = BuildAbsence(EnumEmployeeAbsenceType.Vacation);
+            (booked.EmployeeId, booked.StartDate, booked.EndDate) = (employee.Id, today.AddDays(40), today.AddDays(53));
+            var refused = BuildAbsence(EnumEmployeeAbsenceType.Vacation);
+            (refused.EmployeeId, refused.StartDate, refused.EndDate) = (employee.Id, today.AddDays(60), today.AddDays(79));
+            var (sut, _) = BuildSut([booked], accrual, employee);
+
+            var error = await Assert.ThrowsAsync<InsertDatabaseException>(() => sut.CreateAsync(refused));
+
+            Assert.Contains("Only 16 day(s) remain", error.Message);
+            Assert.Equal((0, (int)EnumVacationAccrualStatus.Available), (accrual.ScheduledDays, accrual.Status));
+        }
+
+        [Theory]
+        [InlineData(31, 40)]
+        [InlineData(53, 60)]
+        public async Task CreateAsync_AVacationSharingADayWithAStoredOneThatCarriesATime_IsRefused(int startsIn, int endsIn)
+        {
+            var today = DateTime.UtcNow.Date;
+            var employee = new Employee { Id = Guid.NewGuid(), HireDate = today.AddMonths(-18), IsActive = true };
+            var booked = BuildAbsence(EnumEmployeeAbsenceType.Vacation);
+            (booked.EmployeeId, booked.StartDate, booked.EndDate) = (employee.Id, today.AddDays(40).AddHours(15), today.AddDays(53).AddHours(15));
+            var requested = BuildAbsence(EnumEmployeeAbsenceType.Vacation);
+            (requested.EmployeeId, requested.StartDate, requested.EndDate) = (employee.Id, today.AddDays(startsIn), today.AddDays(endsIn));
+            var (sut, store) = BuildSut([booked], employee: employee);
+
+            var error = await Assert.ThrowsAsync<InsertDatabaseException>(() => sut.CreateAsync(requested));
+
+            Assert.Contains("overlaps", error.Message);
+            Assert.Single(store);
         }
 
         private static EmployeeAbsence BuildAbsence(EnumEmployeeAbsenceType type)
@@ -166,7 +210,8 @@ namespace EvangelionERPV2.EmployeeModule.Test
             };
         }
 
-        private static (EmployeeAbsenceService sut, List<EmployeeAbsence> store) BuildSut(List<EmployeeAbsence>? stored = null)
+        private static (EmployeeAbsenceService sut, List<EmployeeAbsence> store) BuildSut(
+            List<EmployeeAbsence>? stored = null, EmployeeVacationAccrual? accrual = null, Employee? employee = null)
         {
             var store = stored ?? [];
             var repository = new Mock<IRepository<EmployeeAbsence>>();
@@ -178,8 +223,11 @@ namespace EvangelionERPV2.EmployeeModule.Test
                     return absence;
                 });
 
-            repository.Setup(x => x.GetById(It.IsAny<Guid>()))
-                .Returns((Guid id) => store.FirstOrDefault(x => x.Id == id)!);
+            repository.Setup(x => x.ExecuteInTransactionAsync(It.IsAny<Func<Task<EmployeeAbsence>>>(), It.IsAny<CancellationToken>()))
+                .Returns((Func<Task<EmployeeAbsence>> unit, CancellationToken _) => unit());
+
+            repository.Setup(x => x.GetByIdAsync(It.IsAny<Guid>()))
+                .ReturnsAsync((Guid id) => store.FirstOrDefault(x => x.Id == id)!);
 
             repository.Setup(x => x.Update(It.IsAny<EmployeeAbsence>()))
                 .Returns((EmployeeAbsence absence) => absence);
@@ -187,7 +235,20 @@ namespace EvangelionERPV2.EmployeeModule.Test
             repository.Setup(x => x.CommitAsync(It.IsAny<CancellationToken>()))
                 .Returns(Task.CompletedTask);
 
-            return (new EmployeeAbsenceService(repository.Object), store);
+            repository.Setup(x => x.GetAllAsync(It.IsAny<Expression<Func<EmployeeAbsence, bool>>?>()))
+                .ReturnsAsync((Expression<Func<EmployeeAbsence, bool>>? predicate) =>
+                    predicate == null ? store.ToList() : store.Where(predicate.Compile()).ToList());
+
+            List<EmployeeVacationAccrual> accrualStore = accrual == null ? [] : [accrual];
+            var accruals = new Mock<IRepository<EmployeeVacationAccrual>>();
+            accruals.Setup(x => x.GetAllAsync(It.IsAny<Expression<Func<EmployeeVacationAccrual, bool>>?>()))
+                .ReturnsAsync((Expression<Func<EmployeeVacationAccrual, bool>>? predicate) =>
+                    predicate == null ? accrualStore.ToList() : accrualStore.Where(predicate.Compile()).ToList());
+
+            var employees = new Mock<IRepository<Employee>>();
+            employees.Setup(x => x.GetByIdAsync(It.IsAny<Guid>())).ReturnsAsync(employee!);
+
+            return (new EmployeeAbsenceService(repository.Object, accruals.Object, employees.Object), store);
         }
 
         private static FieldInfo? EncryptionKeyField()

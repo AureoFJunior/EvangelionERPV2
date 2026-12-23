@@ -41,7 +41,7 @@ namespace EvangelionERPV2.StorefrontModule.Test
         [InlineData(typeof(StorefrontOutcomeDTO),
             "Amount,ContactEmail,DeliveryDaysMax,DeliveryDaysMin,Lines,Name,OrderNumber,Outcome,Slug")]
         [InlineData(typeof(StorefrontCheckoutDTO),
-            "CreatedAt,CustomerName,DeclineCode,Email,Id,Installment,Outcomes,PaymentMethod,Pix,Quote,Simulated,Status,Total")]
+            "CreatedAt,CustomerName,DeclineCode,Email,Id,Installment,Outcomes,PaymentClientSecret,PaymentMethod,PaymentPublishableKey,PaymentUrl,Pix,Quote,Simulated,Status,Total")]
         [InlineData(typeof(StorefrontOrderDTO),
             "Amount,CanWithdraw,CheckoutId,ContactEmail,DeliveredAt,DeliveryCity,DeliveryDaysMax,DeliveryDaysMin,DeliveryUf,InvoiceAccessKey,Lines,OrderNumber,PaidAt,PaymentMethod,ShippedAt,Status,StoreName,StoreSlug,TrackingCode,TrackingUrl,WithdrawalProtocol,WithdrawalRequestedAt")]
         [InlineData(typeof(StorefrontPurchaseDTO),

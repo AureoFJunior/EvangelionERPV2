@@ -118,6 +118,8 @@ namespace EvangelionERPV2.Web.Security.Iam
                 user.UpdatedAt = Now;
                 user.IamVersion++;
                 await _db.SaveChangesAsync();
+                await _db.User.Where(u => u.Id == userId)
+                    .ExecuteUpdateAsync(set => set.SetProperty(u => u.TokenVersion, u => u.TokenVersion + 1));
                 await EnsureManagerRemainsAsync(enterpriseId, await ModeAsync(enterpriseId));
                 return user;
             });

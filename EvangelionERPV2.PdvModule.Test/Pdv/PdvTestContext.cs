@@ -1,3 +1,4 @@
+using EvangelionERPV2.TestSupport;
 using EvangelionERPV2.PdvModule.Application.Services;
 using EvangelionERPV2.Shared.Auditing;
 using System.Globalization;
@@ -7,6 +8,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using EvangelionERPV2.Shared.Utils;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Moq;
 
@@ -34,7 +36,8 @@ namespace EvangelionERPV2.PdvModule.Test
             {
                 typeof(Enterprise), typeof(Product), typeof(Order), typeof(OrderedProduct),
                 typeof(CashSession), typeof(CashMovement), typeof(PdvSale), typeof(PdvSalePayment),
-                typeof(PdvCharge), typeof(PdvTerminal), typeof(PdvOverrideAudit)
+                typeof(PdvCharge), typeof(PdvTerminal), typeof(PdvOverrideAudit),
+                typeof(ProcessedMessage)
             })
             {
                 CreateTable(schema, type);
@@ -80,10 +83,14 @@ namespace EvangelionERPV2.PdvModule.Test
 #pragma warning restore EF1002
         }
 
-        public AppDbContext CreateContext()
+        /// <summary>Set <see cref="CommitFaults.Fault"/> to fail commits from then on.</summary>
+        public CommitFaults Commits { get; } = new();
+
+        public AppDbContext CreateContext(params IInterceptor[] interceptors)
         {
             var options = new DbContextOptionsBuilder<AppDbContext>()
-                .UseSqlite(_connectionString)
+                .UseSqlite(_connectionString, sqlite => sqlite.ExecutionStrategy(dependencies => new RetryingTestStrategy(dependencies)))
+                .AddInterceptors([Commits, .. interceptors])
                 .Options;
 
             var context = new AppDbContext(

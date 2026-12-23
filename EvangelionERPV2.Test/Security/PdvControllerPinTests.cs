@@ -114,7 +114,7 @@ namespace EvangelionERPV2.Test.Security
 
             var listed = Assert.Single(verifiers);
             Assert.Equal(supervisor.Id, listed.UserId);
-            Assert.Equal(supervisor.PdvPinVerifier, listed.PinVerifier);
+            Assert.DoesNotContain(supervisor.PdvPinVerifier!, System.Text.Json.JsonSerializer.Serialize(verifiers));
             Assert.All(listed.Permissions, permission => Assert.StartsWith("pdv.", permission));
         }
 
@@ -169,8 +169,8 @@ namespace EvangelionERPV2.Test.Security
                 new Mock<IRepository<Enterprise>>().Object,
                 new Mock<INFeService<NFeDocument>>().Object,
                 FiscalSettings(),
-                new PasswordLoginService(userRepository.Object),
-                new TokenService(new Mock<IRepository<RefreshToken>>(MockBehavior.Strict).Object, configuration),
+                new PasswordLoginService(userRepository.Object, new InMemoryAttemptLimiter()),
+                new TokenService(new Mock<IRepository<RefreshToken>>(MockBehavior.Strict).Object, new Mock<IRepository<User>>().Object, configuration),
                 ControllerPolicyTestHelper.RolePermissionEvaluator())
             {
                 ControllerContext = new ControllerContext

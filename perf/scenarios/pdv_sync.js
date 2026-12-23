@@ -63,6 +63,7 @@ export default function (data) {
             soldAtLocal: new Date().toISOString(),
             discountAmount: 0,
             surchargeAmount: 0,
+            soldOffline: true,
             items: [{ productId: pickOne(data.products), quantity: 1, value: 9.9 }],
             payments: [{ method: 0, amount: 9.9, changeGiven: 0 }],
         });

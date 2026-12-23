@@ -35,6 +35,7 @@ namespace EvangelionERPV2.Web.Controllers
 
         private readonly IStorefrontService _storefrontService;
         private readonly IStorefrontCheckoutService _checkoutService;
+        private readonly IStorefrontPaymentMethodService _paymentMethods;
         private readonly IStorefrontCategoryService _categoryService;
         private readonly StorefrontPromotionService _promotionService;
         private readonly PasswordLoginService _passwordLogin;
@@ -44,6 +45,7 @@ namespace EvangelionERPV2.Web.Controllers
         public StorefrontController(
             IStorefrontService storefrontService,
             IStorefrontCheckoutService checkoutService,
+            IStorefrontPaymentMethodService paymentMethods,
             IStorefrontCategoryService categoryService,
             StorefrontPromotionService promotionService,
             PasswordLoginService passwordLogin,
@@ -52,6 +54,7 @@ namespace EvangelionERPV2.Web.Controllers
         {
             _storefrontService = storefrontService;
             _checkoutService = checkoutService;
+            _paymentMethods = paymentMethods;
             _categoryService = categoryService;
             _promotionService = promotionService;
             _passwordLogin = passwordLogin;
@@ -119,6 +122,7 @@ namespace EvangelionERPV2.Web.Controllers
                 new Claim(ClaimTypes.Sid, userId),
                 new Claim("uid", userId),
                 new Claim(ClaimTypes.GroupSid, user.EnterpriseId.ToString()!),
+                new Claim(Shared.Security.MachineClaims.TokenVersion, user.TokenVersion.ToString()),
                 new Claim(StorefrontTokenScope.ClaimType, StorefrontTokenScope.ClaimValue)
             ];
         }
@@ -269,7 +273,7 @@ namespace EvangelionERPV2.Web.Controllers
         [ProducesResponseType(503)]
         public async Task<IActionResult> CreateCheckout([FromBody] StorefrontCheckoutRequestDTO request)
         {
-            if (!_checkoutService.SimulationEnabled)
+            if (!_checkoutService.PaymentsAvailable)
                 return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Pagamentos ainda não estão disponíveis." });
 
             var result = await _checkoutService.CreateAsync(request);
@@ -292,6 +296,13 @@ namespace EvangelionERPV2.Web.Controllers
         [ProducesResponseType(404)]
         public async Task<IActionResult> RenewPix(Guid id) =>
             await _checkoutService.RenewPixAsync(id) is { } checkout ? Ok(checkout) : NotFound();
+
+        [HttpPost("{id:guid}")]
+        [Authorize(Policy = "rbac:" + RbacPermissions.Storefront.Checkout)]
+        [ProducesResponseType(typeof(StorefrontCheckoutDTO), 200)]
+        [ProducesResponseType(404)]
+        public async Task<IActionResult> ResumePayment(Guid id) =>
+            await _checkoutService.ResumePaymentAsync(id) is { } checkout ? Ok(checkout) : NotFound();
 
         /// <summary>Test mode only (<c>Storefront:SimulatePayments</c>): settles a checkout as the payment provider would.</summary>
         [HttpPost("{id:guid}")]
@@ -348,6 +359,7 @@ namespace EvangelionERPV2.Web.Controllers
         [ProducesResponseType(204)]
         public async Task<IActionResult> DetachShopper(Guid shopperId)
         {
+            await _paymentMethods.RemoveAllAsync(shopperId, HttpContext.RequestAborted);
             await _checkoutService.DetachShopperAsync(shopperId);
             return NoContent();
         }

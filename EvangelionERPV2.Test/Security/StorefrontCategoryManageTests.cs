@@ -29,7 +29,7 @@ namespace EvangelionERPV2.Test.Security
         }
 
         private static StorefrontController Controller(IStorefrontCategoryService categories, Guid enterpriseId) =>
-            new(Mock.Of<IStorefrontService>(), Mock.Of<IStorefrontCheckoutService>(), categories, null!, null!, null!,
+            new(Mock.Of<IStorefrontService>(), Mock.Of<IStorefrontCheckoutService>(), Mock.Of<IStorefrontPaymentMethodService>(), categories, null!, null!, null!,
                 new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
                 {
                     ["Storefront:PlatformEnterpriseId"] = Platform.ToString()

@@ -165,7 +165,8 @@ namespace EvangelionERPV2.PdvModule.Test
         private static PdvOverrideAudit Audit(Guid enterpriseId, Guid supervisor, string permission,
             bool succeeded, int minutesAgo) =>
             PdvOverrideAudit.Record(enterpriseId, Guid.NewGuid(), supervisor, Guid.NewGuid(),
-                "CAIXA-01", Guid.NewGuid(), permission, succeeded, DateTime.UtcNow.AddMinutes(-minutesAgo));
+                "CAIXA-01", Guid.NewGuid(), permission,
+                succeeded ? EnumPdvApprovalOutcome.Approved : EnumPdvApprovalOutcome.PinRefused, DateTime.UtcNow.AddMinutes(-minutesAgo));
 
         private async Task OpenSessionAsync(PdvService service, Guid clientSessionId, string terminalId) =>
             await service.OpenSessionAsync(new Shared.DTOs.OpenCashSessionRequestDTO

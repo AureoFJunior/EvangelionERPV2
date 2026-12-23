@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using EvangelionERPV2.BillsModule.Application.Services;
 using EvangelionERPV2.ProductModule.Application.Interface;
 using EvangelionERPV2.Shared.DTOs;
+using EvangelionERPV2.Shared.Auditing;
 using EvangelionERPV2.Shared.Entities;
 using EvangelionERPV2.Shared.Enums;
 using EvangelionERPV2.Shared.Exceptions;
@@ -378,6 +379,28 @@ namespace EvangelionERPV2.BillsModule.Test
 
             await Assert.ThrowsAsync<InsertDatabaseException>(
                 () => service.MarkProductsReceivedAsync(bill.Id, enterpriseId));
+        }
+
+        [Fact]
+        public async Task RefundAsync_OfAVacationBill_ReadsTheBillAgainUnderTheAccrualLock()
+        {
+            var enterpriseId = Guid.NewGuid();
+            var bill = new PayableBill
+            {
+                Id = Guid.NewGuid(), EnterpriseId = enterpriseId, Amount = 100, DueDate = DateTime.UtcNow, IsActive = true,
+                BillType = (int)EnumPayableBillType.Vacation, EmployeeVacationAccrualId = Guid.NewGuid()
+            };
+            var accruals = new Mock<IRepository<EmployeeVacationAccrual>>();
+            accruals.Setup(x => x.LockForUpdateAsync(bill.EmployeeVacationAccrualId.Value, It.IsAny<CancellationToken>()))
+                .Callback(() => bill.RefundedAt = DateTime.UtcNow)
+                .Returns(Task.CompletedTask);
+            var (bills, _, _, _, _, service, _) = BuildSut(payableBills: [bill], accruals: accruals.Object);
+
+            var error = await Assert.ThrowsAsync<InsertDatabaseException>(() => service.RefundAsync(bill.Id, enterpriseId, "Devolvido"));
+
+            Assert.Contains("already refunded", error.Message);
+            accruals.Verify(x => x.LockForUpdateAsync(bill.EmployeeVacationAccrualId.Value, It.IsAny<CancellationToken>()), Times.Once);
+            bills.Verify(x => x.GetByIdAsync(bill.Id), Times.Exactly(2));
         }
 
         [Fact]
@@ -1127,7 +1150,8 @@ namespace EvangelionERPV2.BillsModule.Test
                 List<Product>? products = null,
                 List<StockMovement>? stockMovements = null,
                 Guid? enterpriseId = null,
-                DateTime? closedThroughUtc = null)
+                DateTime? closedThroughUtc = null,
+                IRepository<EmployeeVacationAccrual>? accruals = null)
         {
             var payableBillStore = payableBills ?? [];
             var payableItemsStore = payableItems ?? [];
@@ -1160,7 +1184,11 @@ namespace EvangelionERPV2.BillsModule.Test
                 productRepo.Object,
                 enterpriseRepo.Object,
                 stockMovementRepo.Object,
-                productService.Object);
+                productService.Object,
+                accruals ?? Mock.Of<IRepository<EmployeeVacationAccrual>>(),
+                new VacationProvisionDrawdownService(
+                    accruals ?? Mock.Of<IRepository<EmployeeVacationAccrual>>(), payableBillRepo.Object,
+                    Mock.Of<IRepository<PayrollBillDetail>>(), enterpriseRepo.Object, Mock.Of<IAuditTrailWriter>()));
 
             return (payableBillRepo, payableBillProductRepo, productRepo, productService, stockMovementStore, service, payableItemsStore);
         }

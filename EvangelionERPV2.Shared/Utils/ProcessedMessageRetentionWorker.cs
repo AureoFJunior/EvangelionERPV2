@@ -13,6 +13,9 @@ namespace EvangelionERPV2.Shared.Utils
         /// <summary>Comfortably past the 30-day dead-letter TTL, which is the real bound.</summary>
         public static readonly TimeSpan RetentionWindow = TimeSpan.FromDays(45);
 
+        /// <summary>A transaction marker is only read while its own unit is still being retried.</summary>
+        private static readonly TimeSpan MarkerRetentionWindow = TimeSpan.FromDays(1);
+
         private const int DeleteBatchSize = 5_000;
 
         private readonly IServiceScopeFactory _scopeFactory;
@@ -33,12 +36,14 @@ namespace EvangelionERPV2.Shared.Utils
             var context = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
             var cutoff = DateTime.UtcNow - RetentionWindow;
+            var markerCutoff = DateTime.UtcNow - MarkerRetentionWindow;
             var deleted = 0;
 
             while (!stoppingToken.IsCancellationRequested)
             {
                 var batch = await context.ProcessedMessage
-                    .Where(processed => processed.ProcessedAt < cutoff)
+                    .Where(processed => processed.ProcessedAt < cutoff
+                        || (processed.Handler == TransactionUnit.MarkerHandler && processed.ProcessedAt < markerCutoff))
                     .OrderBy(processed => processed.ProcessedAt)
                     .Take(DeleteBatchSize)
                     .ExecuteDeleteAsync(stoppingToken);

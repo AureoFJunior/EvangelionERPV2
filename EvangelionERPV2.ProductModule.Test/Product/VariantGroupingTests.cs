@@ -40,6 +40,29 @@ namespace EvangelionERPV2.ProductModule.Test
             await Assert.ThrowsAsync<ArgumentException>(() => service.UpdateAsync(mine));
         }
 
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task UpdateAsync_WhenTheGroupIdNamesAnotherEnterprisesProductOrFamily_ThrowsArgumentException(bool isProduct)
+        {
+            var otherEnterprise = Guid.NewGuid();
+            var taken = NewProduct("Caneca", otherEnterprise, null, null);
+
+            using var seedContext = _database.CreateContext();
+            if (isProduct)
+                seedContext.Product.Add(taken);
+            else
+                seedContext.ProductVariantGroup.Add(new ProductVariantGroup { Id = taken.Id, EnterpriseId = otherEnterprise, IsActive = true });
+            await seedContext.SaveChangesAsync();
+
+            var context = _database.CreateContext();
+            var mine = NewProduct("Caneca", Guid.NewGuid(), taken.Id, "Azul");
+            context.Product.Add(mine);
+            await context.SaveChangesAsync();
+
+            await Assert.ThrowsAsync<ArgumentException>(() => CreateService(context).UpdateAsync(mine));
+        }
+
         [Fact]
         public async Task UpdateAsync_WhenGroupStaysInsideOneEnterprise_Succeeds()
         {

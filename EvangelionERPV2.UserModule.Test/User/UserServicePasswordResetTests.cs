@@ -155,8 +155,10 @@ namespace EvangelionERPV2.UserModule.Test.User
                 service.ResetPasswordAsync("user@evangelion.com", "token", "password1"));
         }
 
-        [Fact]
-        public async Task ResetPasswordAsync_WhenTokenInvalid_ThrowsArgumentException()
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ResetPasswordAsync_WhenTokenInvalid_ThrowsArgumentException(bool replayed)
         {
             var (service, userRepository, _, _, passwordResetTokenRepository) = CreateService();
             var user = BuildUser();
@@ -170,7 +172,12 @@ namespace EvangelionERPV2.UserModule.Test.User
             };
             SetupUniqueUserLookup(userRepository, user);
             passwordResetTokenRepository.Setup(r => r.ExecuteInTransactionAsync(It.IsAny<Func<Task>>(), It.IsAny<CancellationToken>()))
-                .Returns<Func<Task>, CancellationToken>(async (operation, _) => await operation());
+                .Returns<Func<Task>, CancellationToken>(async (operation, _) =>
+                {
+                    await operation();
+                    if (replayed)
+                        await operation();
+                });
             passwordResetTokenRepository.Setup(r => r.GetAllAsyncByFilter(
                     It.IsAny<bool>(),
                     It.IsAny<int?>(),

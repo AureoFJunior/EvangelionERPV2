@@ -1,5 +1,4 @@
 using Amazon.SecretsManager;
-using Prometheus;
 using EvangelionERPV2.Shared.Utils;
 using EvangelionERPV2.Worker.NotificationModule.NotificationWorker;
 using Microsoft.Extensions.Configuration;
@@ -13,13 +12,13 @@ namespace EvangelionERPV2.Worker.NotificationModule
         public static async Task Main(string[] args)
         {
             NotificationLogConfig.Configure();
-            new KestrelMetricServer(port: 9101).Start();
 
             var host = CreateHostBuilder(args).Build();
 
             using (var scope = host.Services.CreateScope())
                 SharedFunctions.Initialize(scope.ServiceProvider);
 
+            await MetricsServer.StartAsync(host.Services.GetRequiredService<IConfiguration>());
             await host.RunAsync();
         }
 

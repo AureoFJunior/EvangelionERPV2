@@ -124,7 +124,12 @@ namespace EvangelionERPV2.Web.Controllers
                 if (string.IsNullOrWhiteSpace(normalizedUserName))
                     return BadRequest("userName and password are required.");
 
-                var login = await _passwordLoginService.AuthenticateAsync(normalizedUserName, request.Password);
+                var login = isSelfApiMachineLogin
+                    ? await _passwordLoginService.AuthenticateAsync(normalizedUserName, request.Password)
+                    : await _passwordLoginService.AuthenticateWithLockoutAsync(normalizedUserName, request.Password);
+
+                if (login.Failure == PasswordLoginFailure.LockedOut)
+                    return StatusCode(StatusCodes.Status429TooManyRequests);
 
                 var user = login.User;
                 var needsRehash = login.NeedsRehash;
@@ -676,6 +681,7 @@ namespace EvangelionERPV2.Web.Controllers
                 var remainsServiceAccount = wasServiceAccount && (request.IsServiceAccount ?? true);
                 var convertingServiceAccountToHuman = wasServiceAccount && request.IsServiceAccount == false;
                 var previousAccessLevel = user.AccessLevel;
+                var changesPassword = !string.IsNullOrWhiteSpace(request.Password);
                 user.FirstName = request.FirstName.Trim();
                 user.LastName = request.LastName.Trim();
                 user.UserName = request.UserName.Trim();
@@ -705,6 +711,9 @@ namespace EvangelionERPV2.Web.Controllers
 
                 if (updatedUser == null)
                     return NoContent();
+
+                if (changesPassword || requiresPasswordRotation || !request.IsActive || previousAccessLevel != request.AccessLevel)
+                    await _userService.RevokeTokensAsync(updatedUser.Id, includeRefreshTokens: changesPassword);
 
                 return Ok(await ToUserDtoAsync(updatedUser));
             }
@@ -880,7 +889,10 @@ namespace EvangelionERPV2.Web.Controllers
             if (string.Equals(request.NewPassword, request.CurrentPassword, StringComparison.Ordinal))
                 return BadRequest("Choose a password different from the one you were given.");
 
-            var login = await _passwordLoginService.AuthenticateAsync(NormalizeUserName(request.UserName), request.CurrentPassword);
+            var login = await _passwordLoginService.AuthenticateWithLockoutAsync(NormalizeUserName(request.UserName), request.CurrentPassword);
+            if (login.Failure == PasswordLoginFailure.LockedOut)
+                return StatusCode(StatusCodes.Status429TooManyRequests);
+
             var user = login.User;
             if (user == null || !user.MustChangePassword || !await CanIssueTokensToUserAsync(user))
                 return Unauthorized();
@@ -1403,7 +1415,7 @@ namespace EvangelionERPV2.Web.Controllers
             return Ok(await BuildUserDtoAsync(user, token, rotation.RefreshToken));
         }
 
-        /// <summary>Revokes the caller's refresh token so it cannot mint another session.</summary>
+        /// <summary>Revokes the caller's refresh token and every access token issued to them so far.</summary>
         [Authorize(Policy = "rbac:" + RbacPermissions.Users.ReadSelf)]
         [HttpPost]
         [RequestSizeLimit(MaxAnonymousLoginRequestBodySizeInBytes)]
@@ -1417,6 +1429,8 @@ namespace EvangelionERPV2.Web.Controllers
 
             if (!string.IsNullOrWhiteSpace(request?.RefreshToken) && request.RefreshToken.Length <= MaxRefreshTokenLength)
                 await _tokenService.RevokeRefreshTokenAsync(userId.Value, request.RefreshToken);
+
+            await _userService.RevokeTokensAsync(userId.Value, includeRefreshTokens: false);
 
             return NoContent();
         }
@@ -1690,6 +1704,7 @@ namespace EvangelionERPV2.Web.Controllers
                 else
                 {
                     user = _userService.Delete(id);
+                    await _userService.RevokeTokensAsync(id, includeRefreshTokens: true);
                 }
                 if (user == null || user.EnterpriseId != enterpriseId)
                     return NoContent();

@@ -11,6 +11,14 @@ namespace EvangelionERPV2.StorefrontModule.Application.Interface
     {
         bool SimulationEnabled { get; }
 
+        bool PaymentsAvailable { get; }
+
+        Task HandleStripeWebhookAsync(string payload, string signature, CancellationToken cancellationToken);
+
+        /// <summary>Settles again every checkout left in Settling for longer than <paramref name="olderThan"/>. Answers how many were tried.</summary>
+        Task<int> RetryStuckSettlementsAsync(TimeSpan olderThan, CancellationToken cancellationToken);
+        Task<int> ReconcileAbandonedStripeCheckoutsAsync(CancellationToken cancellationToken);
+
         Task<StorefrontQuoteDTO> QuoteAsync(IReadOnlyList<StorefrontCartLineDTO> lines);
 
         /// <summary>Throws <see cref="InvalidOperationException"/> when no payment method is available.</summary>
@@ -19,6 +27,9 @@ namespace EvangelionERPV2.StorefrontModule.Application.Interface
         Task<StorefrontCheckoutDTO?> GetAsync(Guid id);
 
         Task<StorefrontCheckoutDTO?> RenewPixAsync(Guid id);
+
+        /// <summary>The checkout with its Stripe session's secret while that session is open; an expired session is replaced once.</summary>
+        Task<StorefrontCheckoutDTO?> ResumePaymentAsync(Guid id);
 
         Task<StorefrontCheckoutDTO?> SimulateAsync(Guid id, StorefrontSimulatedOutcome outcome);
 

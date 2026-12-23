@@ -56,6 +56,7 @@ namespace EvangelionERPV2.Web.Security
             Enterprise.Update,
             Enterprise.Delete,
             Enterprise.Manage,
+            Enterprise.SetTillDiscountLimit,
 
             NFe.Read,
             NFe.Issue,
@@ -74,6 +75,7 @@ namespace EvangelionERPV2.Web.Security
             Orders.Update,
             Orders.Refund,
             Orders.Delete,
+            Orders.OverridePrice,
 
             PayableBills.Read,
             PayableBills.Create,
@@ -303,6 +305,7 @@ namespace EvangelionERPV2.Web.Security
             public const string Update = "rbac:enterprise.update";
             public const string Delete = "rbac:enterprise.delete";
             public const string Manage = "rbac:enterprise.manage";
+            public const string SetTillDiscountLimit = "rbac:enterprise.till-discount.update";
         }
 
         public static class NFe
@@ -330,6 +333,7 @@ namespace EvangelionERPV2.Web.Security
             public const string Update = "rbac:orders.update";
             public const string Refund = "rbac:orders.refund";
             public const string Delete = "rbac:orders.delete";
+            public const string OverridePrice = "rbac:orders.price.override";
         }
 
         public static class PayableBills

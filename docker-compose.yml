@@ -6,14 +6,16 @@ services:
     container_name: evangelionerpv2_sqlserver
     environment:
       ACCEPT_EULA: "Y"
-      MSSQL_SA_PASSWORD: ${SQLSERVER_SA_PASSWORD:-EvangelionERP_Local!2026}
+      # Empty stops SQL Server at first start. Not `:?`, which would also stop every compose command on
+      # hosts that never run this container.
+      MSSQL_SA_PASSWORD: ${SQLSERVER_SA_PASSWORD:-}
       MSSQL_PID: ${SQLSERVER_EDITION:-Developer}
     ports:
-      - "${SQLSERVER_HOST_PORT:-14333}:1433"
+      - "127.0.0.1:${SQLSERVER_HOST_PORT:-14333}:1433"
     volumes:
       - sqlserver_data:/var/opt/mssql
     healthcheck:
-      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q \"SELECT 1\" || exit 1"]
+      test: ["CMD-SHELL", "SQLCMDPASSWORD=\"$$MSSQL_SA_PASSWORD\" /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -Q \"SELECT 1\" || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 15
@@ -55,6 +57,24 @@ services:
       AWSSettings__BucketUserName: "${EVA_AWS_USER_BUCKET:?Set EVA_AWS_USER_BUCKET}"
       AWSSettings__Region: ${AWS_REGION:-us-east-1}
       EmailSettings__EnableInteractiveGoogleOAuthFallback: ${EVA_ENABLE_INTERACTIVE_EMAIL_OAUTH:-false}
+      Storefront__SavedCards__StripeTest__Enabled: ${EVA_STOREFRONT_SAVED_CARDS_STRIPE_TEST_ENABLED:-false}
+      Storefront__SavedCards__StripeTest__PublishableKey: ${EVA_STOREFRONT_SAVED_CARDS_STRIPE_TEST_PUBLISHABLE_KEY:-}
+      Storefront__SavedCards__StripeTest__SecretKeyName: ${EVA_STOREFRONT_SAVED_CARDS_STRIPE_TEST_SECRET_KEY_NAME:-}
+      Storefront__Checkout__StripeTest__Enabled: ${EVA_STOREFRONT_CHECKOUT_STRIPE_TEST_ENABLED:-false}
+      Storefront__Checkout__StripeTest__SkipConnectTransfers: ${EVA_STOREFRONT_CHECKOUT_STRIPE_TEST_SKIP_CONNECT_TRANSFERS:-false}
+      Storefront__Checkout__StripeTest__SecretKeyName: ${EVA_STOREFRONT_CHECKOUT_STRIPE_TEST_SECRET_KEY_NAME:-}
+      Storefront__Checkout__StripeTest__WebhookSecretName: ${EVA_STOREFRONT_CHECKOUT_STRIPE_TEST_WEBHOOK_SECRET_NAME:-}
+      Storefront__Checkout__StripeTest__SiteUrl: ${EVA_STOREFRONT_CHECKOUT_STRIPE_TEST_SITE_URL:-}
+      Storefront__Checkout__StripeTest__Currency: brl
+      Metrics__ScrapeToken: ${EVA_METRICS_TOKEN:-}
+      Pdv__ApprovalPrivateKey: ${EVA_PDV_APPROVAL_PRIVATE_KEY:-}
+      Stripe__SaasBilling__Enabled: ${EVA_SAAS_STRIPE_BILLING_ENABLED:-false}
+      Stripe__SaasBilling__SecretKeyName: ${EVA_SAAS_STRIPE_SECRET_KEY_NAME:-}
+      Stripe__SaasBilling__WebhookSecretName: ${EVA_SAAS_STRIPE_WEBHOOK_SECRET_NAME:-}
+      Stripe__SaasBilling__PublishableKey: ${EVA_SAAS_STRIPE_PUBLISHABLE_KEY:-}
+      Stripe__SaasBilling__ReturnUrl: ${EVA_SAAS_STRIPE_RETURN_URL:-}
+      Stripe__SaasBilling__MonthlyAmountMinor: ${EVA_SAAS_STRIPE_MONTHLY_AMOUNT_MINOR:-}
+      Stripe__SaasBilling__AnnualAmountMinor: ${EVA_SAAS_STRIPE_ANNUAL_AMOUNT_MINOR:-}
       RabbitMQSettings__HostName: ${EVA_RABBITMQ_HOSTNAME:-evangelion/prd/rabbitmq-host:hostname}
       RabbitMQSettings__UserName: ${EVA_RABBITMQ_USERNAME:-evangelion/prd/rabbitmq-user:username}
       RabbitMQSettings__Password: ${EVA_RABBITMQ_PASSWORD:-evangelion/prd/rabbitmq-pass:password}
@@ -89,7 +109,7 @@ services:
     mem_limit: ${WEB_MEM_LIMIT:-2g}
     memswap_limit: ${WEB_MEM_LIMIT:-2g}
     ports:
-      - "${WEB_HOST_PORT:-5000}:8080"
+      - "127.0.0.1:${WEB_HOST_PORT:-5000}:8080"
     volumes:
       - type: bind
         source: ${AWS_CREDENTIALS_DIR:-./.docker/aws}
@@ -128,7 +148,7 @@ services:
       # 2026-09-14: 1.8 s to load medium, on every question that followed a quiet spell.
       WHISPER__TTL: ${EVA_AI_SPEECH_TTL:--1}
     ports:
-      - "${WHISPER_HOST_PORT:-9000}:8000"
+      - "127.0.0.1:${WHISPER_HOST_PORT:-9000}:8000"
     # Without this a crash loop reads as "running": the process dies, the restart policy brings it
     # back, and the only symptom is a transcription that takes a very long time. Unhealthy says it
     # out loud in `docker ps`.
@@ -161,7 +181,7 @@ services:
     environment:
       TTS_HOME: /app/voices
     ports:
-      - "${PIPER_HOST_PORT:-9100}:8000"
+      - "127.0.0.1:${PIPER_HOST_PORT:-9100}:8000"
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/v1/models', timeout=5)"]
       interval: 30s
@@ -182,7 +202,7 @@ services:
     image: nginx:latest
     container_name: evangelionerpv2_nginx
     ports:
-      - "${NGINX_HOST_PORT:-8082}:8082"
+      - "127.0.0.1:${NGINX_HOST_PORT:-8082}:8082"
     volumes:
       - ./EvangelionERPV2.Web/nginx.conf:/etc/nginx/nginx.conf:ro
     networks:
@@ -210,6 +230,7 @@ services:
       EmailSettings__Port: ${EMAIL_SMTP_PORT:-587}
       EmailSettings__Username: ${EMAIL_SMTP_USER:-}
       EmailSettings__Password: ${EMAIL_SMTP_PASSWORD:-}
+      Metrics__ScrapeToken: ${EVA_METRICS_TOKEN:-}
       SelfAPIAuth: ${EVA_WORKER_SELF_API_AUTH:-evangelion/prd/selfapilogin:log}
       RabbitMQSettings__HostName: ${EVA_RABBITMQ_HOSTNAME:-evangelion/prd/rabbitmq-host:hostname}
       RabbitMQSettings__UserName: ${EVA_RABBITMQ_USERNAME:-evangelion/prd/rabbitmq-user:username}
@@ -256,6 +277,7 @@ services:
       EmailSettings__Port: ${EMAIL_SMTP_PORT:-587}
       EmailSettings__Username: ${EMAIL_SMTP_USER:-}
       EmailSettings__Password: ${EMAIL_SMTP_PASSWORD:-}
+      Metrics__ScrapeToken: ${EVA_METRICS_TOKEN:-}
       SelfAPIAuth: ${EVA_WORKER_SELF_API_AUTH:-evangelion/prd/selfapilogin:log}
       # Same Redis as the API: the broadcast workers lease it so only one replica sends a slot.
       RedisSettings__ConnectionString: ${EVA_REDIS_CONNECTION:-evangelion/prd/redis:ConnectionString}
@@ -304,6 +326,7 @@ services:
       EmailSettings__Port: ${EMAIL_SMTP_PORT:-587}
       EmailSettings__Username: ${EMAIL_SMTP_USER:-}
       EmailSettings__Password: ${EMAIL_SMTP_PASSWORD:-}
+      Metrics__ScrapeToken: ${EVA_METRICS_TOKEN:-}
       SelfAPIAuth: ${EVA_WORKER_SELF_API_AUTH:-evangelion/prd/selfapilogin:log}
       # Same Redis as the API: the sweep leases it so only one replica runs a pass.
       RedisSettings__ConnectionString: ${EVA_REDIS_CONNECTION:-evangelion/prd/redis:ConnectionString}
